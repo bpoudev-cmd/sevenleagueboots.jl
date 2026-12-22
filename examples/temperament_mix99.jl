@@ -80,9 +80,11 @@ function mix99_inputs(path; progress_io=stderr)
     variances = read_variances(files["PARFILE"])
     report_progress(progress_io, "Using PARFILE variances. Julia rebuilds the genomic operator " *
                     "with w=$(RUN_PARAMETERS.polygenic_w) and does not read the MiX99 iCFILE.")
+    # The same control file is used with both I2 and whitespace-delimited exports.
+    rows = get(ENV, "TEMPERAMENT_SNP_ROWS", "")
+    snp_rows = isempty(rows) ? nothing : parse(Int, rows)
     return (; datafile=files["DATAFILE"], pedfile=files["PEDFILE"], inbrfile=files["INBRFILE"],
-            snpfile=files["SNPFILE"], centerfile=files["CENTERFILE"], fixed_width=true,
-            variances...)
+            snpfile=files["SNPFILE"], centerfile=files["CENTERFILE"], snp_rows, variances...)
 end
 
 function format_duration(seconds)
@@ -252,6 +254,21 @@ end
 
 function read_delimited_snps!(calls, row, line, snp_columns, missing_code, path, line_number)
     last_column = last(snp_columns)
+    # Common HOL export: I10 followed by one space and one digit per SNP.
+    # A variable-width ID, extra spaces or tabs use the general parser below.
+    bytes = codeunits(line)
+    if length(bytes) == 10 + 2 * (last_column - 1) && snp_columns == 2:last_column
+        id = tryparse(Int64, SubString(line, 1, 10))
+        if !isnothing(id)
+            for j in 1:length(snp_columns)
+                k = 10 + 2j
+                digit = bytes[k]
+                bytes[k-1] == UInt8(' ') && UInt8('0') <= digit <= UInt8('9') || break
+                store_snp!(calls, row, j, digit - UInt8('0'), missing_code, path, line_number, j+1)
+                j == length(snp_columns) && return id
+            end
+        end
+    end
     id = Int64(0)
     j = 1
     for (column, field) in enumerate(eachsplit(line))
@@ -287,37 +304,58 @@ function read_fixed_width_snps!(calls, row, line, snp_columns, missing_code, pat
     return id
 end
 
-function read_snps(path, snp_columns; missing_code=3, fixed_width=false, progress_io::IO=stderr)
+# Validate a whole row before counting the file or allocating the call matrix.
+function snp_reader(path, snp_columns, missing_code, fixed_width, progress_io)
+    open(path) do io
+        for (number, line) in enumerate(eachline(io))
+            isempty(strip(line)) && continue
+            last_column = last(snp_columns)
+            required = 11 + 2 * (last_column - 1)
+            delimited = !fixed_width && (ncodeunits(line) < required ||
+                                         has_delimited_snps(line, last_column))
+            reader = delimited ? read_delimited_snps! : read_fixed_width_snps!
+            layout = delimited ? "whitespace-delimited fields" : "fixed-width fields"
+            report_progress(progress_io, "Reading SNP records as $layout ($(ncodeunits(line)) bytes in first row)")
+            scratch = Matrix{UInt8}(undef, 1, length(snp_columns))
+            reader(scratch, 1, line, snp_columns, missing_code, path, number)
+            return reader
+        end
+        error("No genotype records in $path")
+    end
+end
+
+function read_snps(path, snp_columns; missing_code=3, fixed_width=false, snp_rows=nothing,
+                   progress_io::IO=stderr)
     3 <= missing_code <= 9 || error("Expected a single-digit missing SNP code from 3 to 9")
-    report_progress(progress_io, "Counting genotype records in $path")
-    started = time_ns()
-    n = count(line -> !isempty(strip(line)), eachline(path))
-    report_progress(progress_io, "Found $n genotype records"; since=started)
+    read_row! = snp_reader(path, snp_columns, missing_code, fixed_width, progress_io)
+    if isnothing(snp_rows)
+        report_progress(progress_io, "Counting genotype records in $path")
+        started = time_ns()
+        n = count(line -> !isempty(strip(line)), eachline(path))
+        report_progress(progress_io, "Found $n genotype records"; since=started)
+    else
+        n = snp_rows
+        n > 0 || error("TEMPERAMENT_SNP_ROWS must be positive")
+        report_progress(progress_io, "Expecting $n genotype records, checking count while decoding")
+    end
 
     report_progress(progress_io, "Reading $(length(snp_columns)) SNPs per animal from $path")
     started = time_ns()
     ids = Vector{Int64}(undef, n)
     calls = Matrix{UInt8}(undef, n, length(snp_columns))
-    delimited = true
     row = 0
     for (line_number, line) in enumerate(eachline(path))
         isempty(strip(line)) && continue
         row += 1
-        if row == 1
-            last_column = last(snp_columns)
-            delimited = !fixed_width && (ncodeunits(line) < 11 + 2 * (last_column - 1) ||
-                                         has_delimited_snps(line, last_column))
-            layout = delimited ? "whitespace-delimited fields" : "fixed-width fields"
-            report_progress(progress_io, "Reading SNP records as $layout")
-        end
-        read_row! = delimited ? read_delimited_snps! : read_fixed_width_snps!
+        row <= n || error("Expected $n genotype records in $path, found more")
         ids[row] = read_row!(calls, row, line, snp_columns, missing_code, path, line_number)
-        if row % 1_000 == 0 && row < n
+        if (row == 1 || row % 1_000 == 0) && row < n
             percent = @sprintf("%.1f%%", 100 * row / n)
             report_progress(progress_io, "Decoded $row of $n genotype records ($percent)";
                             since=started)
         end
     end
+    row == n || error("Expected $n genotype records in $path, found $row")
     report_progress(progress_io, "Read $row genotype records"; since=started)
     return ids, TemperamentDosages(calls)
 end
@@ -366,7 +404,7 @@ function fit_temperament(;
     inbrfile=joinpath(data_dir, "inbreeding.txt"),
     snpfile=joinpath(data_dir, "genotypes.txt"),
     centerfile=joinpath(data_dir, "frequencies.txt"),
-    snp_columns=SNP_COLUMNS, missing_snp_code=3, fixed_width=false,
+    snp_columns=SNP_COLUMNS, missing_snp_code=3, fixed_width=false, snp_rows=nothing,
     panel=128, gtab_method=:direct, factor_threads=nothing,
     rtol=1e-8, maxiter=5000, stage=run_stage, panel_observer=nothing,
     progress_io::IO=stderr,
@@ -401,7 +439,7 @@ function fit_temperament(;
     frequencies = stage(:frequencies, read_frequencies, centerfile, snp_columns)
     report_progress(progress_io, "Read $(length(frequencies)) allele frequencies"; since=started)
     genotyped, dosages = stage(:genotypes, read_snps, snpfile, snp_columns;
-                               missing_code=missing_snp_code, fixed_width, progress_io)
+                               missing_code=missing_snp_code, fixed_width, snp_rows, progress_io)
 
     report_progress(progress_io, "Centering and scaling the SNP design")
     started = time_ns()

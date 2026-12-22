@@ -47,15 +47,25 @@ extra spaces, keyword case and trailing backslashes are tolerated.
 - `PEDIGREE G am+p 1.0` uses the animal pedigree and the example's random
   parent groups. Inbreeding IDs come from column 1 and coefficients from
   column 3. Julia derives the genotyped pedigree precision from this pedigree.
-- `SNPMATRIX` reads an I10 ID, skips one character and decodes I2 fields
-  for columns 2 through 46,343 inclusive. Any remaining fields in the
-  `92684i2` format are outside the selected range. Julia centers at twice
-  the counted-allele frequency and imputes missing calls at that mean.
+- `SNPMATRIX` selects columns 2 through 46,343 inclusive. The Julia reader
+  checks the first nonblank row before counting records or allocating the
+  genotype matrix. It accepts both the declared I10, 1X, I2 layout and
+  whitespace-separated exports. A ten-character ID with one space and one
+  digit per call occupies 92,694 bytes before the newline. The declared
+  fixed-width layout needs at least 92,695 bytes for the same calls.
+  Julia centers at twice the counted-allele frequency and imputes missing
+  calls at that mean.
 - The supported single-trait `SS.PARIN` layout has three rows of
   `effect 1 1 variance`. Effects 1, 2 and 3 supply the variances for
   `nhy1`, `G` and the residual respectively. The reader rejects missing,
   duplicate or invalid components. The fitted residual precision is
   `w1 / var_residual`.
+
+If you already know the number of nonblank genotype rows, set
+`TEMPERAMENT_SNP_ROWS` for either `--mix99` command to skip the count pass.
+For example, prefix the command with `TEMPERAMENT_SNP_ROWS=854410` for a file
+with exactly 854,410 animals. The reader checks the actual count during
+decoding and stops on a mismatch. Omit the variable to count automatically.
 
 **Genomic operator.** Native MiX99 uses the supplied `iCFILE` and
 `iA22FILE PEDIGREE`. Julia rebuilds its operator with the same

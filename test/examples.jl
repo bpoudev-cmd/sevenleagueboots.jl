@@ -116,9 +116,11 @@ end
         mkpath(joinpath(dir, "SS"))
         par = joinpath(dir, "SS", "SS.PARIN")
         write(par, "2 1 1 0.3\n1 1 1 1.9D-1\n3 1 1 1.75 ! residual\n")
-        inputs = mix99_inputs(model; progress_io=devnull)
+        inputs = withenv("TEMPERAMENT_SNP_ROWS"=>"4") do
+            mix99_inputs(model; progress_io=devnull)
+        end
         @test inputs.centerfile == center
-        @test inputs.fixed_width
+        @test inputs.snp_rows == 4
         @test inputs.datafile == joinpath(dir, "Data", "temp_dat_SS")
         @test inputs.pedfile == joinpath(dir, "Data", "hol1.dat")
         @test inputs.inbrfile == joinpath(dir, "Program", "inbreed.dat")
@@ -142,6 +144,29 @@ end
         @test fit.model.effects[1].cinv[1,1] ≈ 1/0.19
         @test fit.model.effects[2].cinv[1,1] ≈ 1/0.3
         @test fit.model.residual.diag ≈ [1.4,1.2,0.8,2,0.6,1.1,0.5] ./ 1.75
+        cp(joinpath(DEMO_DIR,"genotypes.txt"), inputs.snpfile; force=true)
+        spaced = fit_temperament(; inputs..., snp_columns=2:4, panel=2, progress_io=devnull).fit
+        @test breeding_values(spaced, :G) ≈ breeding_values(fit, :G)
+
+        # The control file declares I10,1X,I2 fields, but HOL also exports
+        # I10 followed by a single space and digit per marker (92,694 bytes).
+        calls = repeat([0, 1, 2], cld(length(SNP_COLUMNS),3))[1:length(SNP_COLUMNS)]
+        line = lpad(123,10) * " " * join(calls, " ")
+        @test ncodeunits(line) == 92694
+        write(inputs.snpfile, line * "\n")
+        log = IOBuffer()
+        @test snp_reader(inputs.snpfile, SNP_COLUMNS, 3, false, log) === read_delimited_snps!
+        ids, z = read_snps(inputs.snpfile, SNP_COLUMNS; snp_rows=1, progress_io=log)
+        @test ids == [123]
+        @test z.calls[1,:] == calls
+        @test !occursin("Counting genotype records", String(take!(log)))
+        @test_throws r"found 1" read_snps(inputs.snpfile, SNP_COLUMNS; snp_rows=2, progress_io=log)
+        write(inputs.snpfile, line * "\n" * line * "\n")
+        @test_throws r"found more" read_snps(inputs.snpfile, SNP_COLUMNS; snp_rows=1, progress_io=log)
+        write(inputs.snpfile, "123 1 0\n")
+        @test_throws r"expected at least" read_snps(inputs.snpfile, SNP_COLUMNS; progress_io=log)
+        @test !occursin("Counting genotype records", String(take!(log)))
+
         write(model, replace(source, "weight = w1" => "weight = temp1"))
         @test_throws r"weighted model" mix99_inputs(model)
         write(par, "1 1 1 1.0\n2 1 1 2.0\n")
