@@ -30,10 +30,36 @@ TEMPERAMENT_DIR=/path/to/inputs OPENBLAS_NUM_THREADS=1 julia --threads=8 --proje
 ```
 
 **Attach just the printed `slb-profile-*.txt` file** from the working directory.
-The driver writes it once at the end and skips EBV export. Progress on the
-terminal can include local paths. The report excludes those messages, raw
+The driver writes one report after warm-up and skips EBV export. It saves
+each stage as it runs. A finished report ends with `Profile complete`.
+If the process stops, the partial file shows the last stage reached.
+Progress on the terminal can include local paths. The report excludes those messages, raw
 records, IDs, EBVs and command arguments. Review the hardware, revision,
 aggregate dimensions and fit diagnostics before sharing.
+
+### Choosing whether to sample stacks
+
+`--mix99` and `--temperament` default to stage timing without Julia's native
+stack sampler. You still get wall times, allocations, GC, peak RSS, panel
+timings for direct fits and convergence diagnostics. To request source-line
+hotspots as well, set `SLB_SAMPLE_SECONDS=0.5`. Synthetic and demo runs use
+a 0.001-second interval by default. Set `SLB_SAMPLE_SECONDS=0` to disable
+sampling explicitly for any run.
+
+If a sampled run exits with a segmentation fault, retry in a fresh process
+with sampling disabled. This also skips collecting and decoding stack traces.
+
+```sh
+SLB_SAMPLE_SECONDS=0 OPENBLAS_NUM_THREADS=1 julia --threads=8 --project=. benchmark/profile.jl --mix99 /path/to/HOL/temperament.clim
+```
+
+If it still stops at `Starting records`, isolate the reader without starting
+a fit. This prints the count of retained records. Keep any error messages
+that include private paths or input values local.
+
+```sh
+OPENBLAS_NUM_THREADS=1 julia --threads=8 --project=. -e 'include("examples/temperament_mix99.jl"); println(length(read_temperament(ARGS[1]).temp1))' /path/to/HOL/Data/temp_dat_SS
+```
 
 ### Reading a profile
 
@@ -41,7 +67,7 @@ aggregate dimensions and fit diagnostics before sharing.
   The panel breakdown is part of setup. The product rate counts the actual
   marker pairs, including the last short panel. Post-panel time includes the
   last callback and Cholesky. Peak RSS covers the whole Julia process.
-- Within each stage, up to 12 locations are ranked by the innermost project
+- With sampling enabled, up to 12 locations per stage are ranked by the innermost project
   frame on each sampled thread stack. For example, a BLAS call contributes
   to the line that invoked it. Percentages use only stacks with a project
   frame. Threads can wait on other threads. Check wall times before deciding
@@ -52,10 +78,9 @@ aggregate dimensions and fit diagnostics before sharing.
   inputs, thread counts and method for comparisons. Check convergence,
   iterations and verified residual alongside time.
 - Tiny stages can have zero samples. For better coverage, increase the
-  workload or adjust `SLB_SAMPLE_SECONDS` (default 0.001 for synthetic/demo,
-  0.5 for full temperament). Each stage has a fresh 10-million-pointer
-  buffer. If the report flags a full buffer, increase the interval.
-  Use a fresh process because profiling resets Julia's global sample buffer.
+  workload or shorten the sampling interval. If the report flags a full
+  buffer, increase the interval. Use a fresh process for sampling because
+  it resets Julia's global sample buffer at the start of each stage.
 
 ## Synthetic single-step benchmark (v0.1.0)
 

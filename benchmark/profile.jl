@@ -47,7 +47,8 @@ end
 
 Base.@kwdef mutable struct Run
     warm::Bool = false
-    io::IOBuffer = IOBuffer()
+    io::IO = IOBuffer()
+    sample::Bool = false
     panels::Int = 0
     pairs::Int = 0
     decode::Float64 = 0
@@ -71,15 +72,20 @@ end
 
 function (run::Run)(name, f::F, args...; kwargs...) where F
     run.warm && return f(args...; kwargs...)
-    Profile.clear()
-    result = Profile.@profile begin
-        started = time_ns()
-        timing = @timed f(args...; kwargs...)
-        finished = time_ns()
-        timing
-    end
     io = run.io
-    @printf(io, "\n%s  wall=%.6f s  allocated=%.3f MiB  GC=%.6f s\n",
+    # A native fault cannot be caught in Julia. Leave a stage boundary on disk
+    # before starting the timer, and save timings before decoding any stacks.
+    println(io, "\nStarting ", name)
+    flush(io)
+    run.sample && Profile.clear()
+    started = time_ns()
+    result = if run.sample
+        Profile.@profile @timed f(args...; kwargs...)
+    else
+        @timed f(args...; kwargs...)
+    end
+    finished = time_ns()
+    @printf(io, "%s  wall=%.6f s  allocated=%.3f MiB  GC=%.6f s\n",
             name, result.time, result.bytes/2^20, result.gctime)
     if name === :solve && result.value.iterations > 0
         @printf(io, "  %.6f s/iteration (including solver setup)\n", result.time/result.value.iterations)
@@ -94,7 +100,11 @@ function (run::Run)(name, f::F, args...; kwargs...) where F
             @printf(io, "  post-panel (includes Cholesky)=%.6f s\n", (finished-run.last_panel)/1e9)
         end
     end
-    sample_report(io)
+    flush(io)
+    if run.sample
+        sample_report(io)
+        flush(io)
+    end
     return result.value
 end
 
@@ -123,6 +133,14 @@ function revision()
     end
 end
 
+function sampling_interval(mode)
+    default = mode in ("--mix99", "--temperament") ? "0" : "0.001"
+    delay = parse(Float64, get(ENV, "SLB_SAMPLE_SECONDS", default))
+    isfinite(delay) && (iszero(delay) || delay >= 1e-6) ||
+        error("SLB_SAMPLE_SECONDS must be 0 (timings only) or at least 0.000001")
+    return delay
+end
+
 function profile_run(args)
     mode = get(args,1,"--synthetic")
 
@@ -144,9 +162,13 @@ function profile_run(args)
     b > 0 && (!sim || min(n,m) > 0) || error("Use positive dimensions and panel width")
     method = Symbol(get(ENV, "TEMPERAMENT_GT_METHOD", "direct"))
     method in (:direct,:augmented) || error("Choose direct or augmented")
-    delay = parse(Float64, get(ENV, "SLB_SAMPLE_SECONDS", sim || demo ? "0.001" : "0.5"))
-    isfinite(delay) && delay >= 1e-6 || error("Invalid sample interval")
-    Profile.init(n=10_000_000, delay=delay)
+    delay = sampling_interval(mode)
+    if iszero(delay)
+        println(stderr, "Stage timings and allocations only. Native stack sampling is off.")
+    else
+        println(stderr, "Native stack sampling every $delay s.")
+        Profile.init(n=10_000_000, delay=delay)
+    end
     fixture = (; data_dir=DEMO_DIR, snp_columns=2:4, panel=2)
     threads = Threads.nthreads()
     function workload(run)
@@ -163,26 +185,32 @@ function profile_run(args)
     println(stderr, "Warming up on synthetic data...")
     workload(Run(warm=true))
     GC.gc()
-    run = Run()
-    io = run.io
-    println(io, "SevenLeagueBoots $(pkgversion(SevenLeagueBoots)) | $(revision())")
-    println(io, "Julia $VERSION $(Sys.KERNEL) $(Sys.ARCH) | $(Sys.cpu_info()[1].model)")
-    @printf(io, "Julia-visible memory %.1f GiB\n", Sys.total_memory()/2^30)
-    println(io, "Julia threads=$threads BLAS threads=$(BLAS.get_num_threads()) $(BLAS.get_config())")
-    println(io, "mode=$(mode[3:end]) method=$method panel=$(method === :direct ? b : "unused")")
-    source = mode == "--mix99" ? "PARFILE" : "defaults"
-    println(io, sim ? "seed=332 w=0.2 rtol=1e-7 maxiter=300" :
-            "temperament $source w=$(RUN_PARAMETERS.polygenic_w) rtol=1e-8 maxiter=5000")
-    !sim && method === :direct && println(io, "Cholesky threads=$threads")
-    println(io, "After small warm-up. Stage times include sampling and any remaining compilation.")
-    println(io, "Interval=$delay s. Top project call sites (% of matched stacks including callees).")
-    println(io, "Thread stacks can include waits. Percentages are not wall time.")
-    fit = workload(run)
-    println(io, "\nrecords=$(length(fit.model.y)) unknowns=$(fit.model.dim)")
-    println(io, "converged=$(fit.converged) iterations=$(fit.iterations) relative_residual=$(fit.relative_residual)")
-    @printf(io, "Peak process RSS (includes warm-up and profiler) %.1f MiB\n", Sys.maxrss()/2^20)
     output = "slb-profile-$(Dates.format(now(), "yyyymmdd-HHMMSS-sss")).txt"
-    write(output, take!(io))
+    open(output, "w") do io
+        println(stderr, "Writing profile to $output")
+        run = Run(; io, sample=delay > 0)
+        println(io, "SevenLeagueBoots $(pkgversion(SevenLeagueBoots)) | $(revision())")
+        println(io, "Julia $VERSION $(Sys.KERNEL) $(Sys.ARCH) | $(Sys.cpu_info()[1].model)")
+        @printf(io, "Julia-visible memory %.1f GiB\n", Sys.total_memory()/2^30)
+        println(io, "Julia threads=$threads BLAS threads=$(BLAS.get_num_threads()) $(BLAS.get_config())")
+        println(io, "mode=$(mode[3:end]) method=$method panel=$(method === :direct ? b : "unused")")
+        source = mode == "--mix99" ? "PARFILE" : "defaults"
+        println(io, sim ? "seed=332 w=0.2 rtol=1e-7 maxiter=300" :
+                "temperament $source w=$(RUN_PARAMETERS.polygenic_w) rtol=1e-8 maxiter=5000")
+        !sim && method === :direct && println(io, "Cholesky threads=$threads")
+        println(io, "After small warm-up. Stage times include any remaining compilation.")
+        if run.sample
+            println(io, "Interval=$delay s. Top project call sites (% of matched stacks including callees).")
+            println(io, "Thread stacks can include waits. Percentages are not wall time.")
+        else
+            println(io, "Native stack sampling off. Timings and allocations only.")
+        end
+        fit = workload(run)
+        println(io, "\nrecords=$(length(fit.model.y)) unknowns=$(fit.model.dim)")
+        println(io, "converged=$(fit.converged) iterations=$(fit.iterations) relative_residual=$(fit.relative_residual)")
+        @printf(io, "Peak process RSS (includes warm-up and profiler) %.1f MiB\n", Sys.maxrss()/2^20)
+        println(io, "Profile complete")
+    end
     println("Profile saved to $output")
     return output
 end

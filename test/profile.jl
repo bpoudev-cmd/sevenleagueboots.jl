@@ -20,6 +20,7 @@ end
                 @test readdir() == [path]
                 report = read(path, String)
                 @test occursin("genotyped=4 markers=3", report)
+                @test occursin("project stacks", report)
                 @test occursin("2 panels:", report)
                 @test occursin("solve  wall=", report)
                 @test occursin("converged=true", report)
@@ -28,5 +29,46 @@ end
                 @test !occursin("nav_id", report)
             end
         end
+    end
+end
+
+@testset "Production profiling without native sampling" begin
+    withenv("SLB_SAMPLE_SECONDS"=>nothing) do
+        @test iszero(SLBProfile.sampling_interval("--mix99"))
+        @test iszero(SLBProfile.sampling_interval("--temperament"))
+        @test SLBProfile.sampling_interval("--synthetic") == 0.001
+    end
+    withenv("SLB_SAMPLE_SECONDS"=>"0.5") do
+        @test SLBProfile.sampling_interval("--mix99") == 0.5
+    end
+    withenv("SLB_SAMPLE_SECONDS"=>"-1") do
+        @test_throws ErrorException SLBProfile.sampling_interval("--mix99")
+    end
+
+    mktempdir() do dir
+        cd(dir) do
+            withenv("SLB_SAMPLE_SECONDS"=>"0", "TEMPERAMENT_GT_METHOD"=>"direct") do
+                path = SLBProfile.profile_run(["--demo"])
+                @test readdir() == [path]
+                report = read(path, String)
+                @test occursin("Native stack sampling off", report)
+                @test !occursin("project stacks", report)
+                @test occursin("records  wall=", report)
+                @test occursin("2 panels:", report)
+                @test occursin("converged=true", report)
+                @test endswith(report, "Profile complete\n")
+            end
+        end
+    end
+
+    # Read from a separate handle while the stage is running, before close().
+    mktemp() do path, io
+        run = SLBProfile.Run(; io)
+        run(:records, () -> @test occursin("Starting records", read(path, String)))
+        @test occursin("records  wall=", read(path, String))
+        @test_throws ErrorException run(:design, error, "private input")
+        partial = read(path, String)
+        @test endswith(partial, "Starting design\n")
+        @test !occursin("private input", partial)
     end
 end
