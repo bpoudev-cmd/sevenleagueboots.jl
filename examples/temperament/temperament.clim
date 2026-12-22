@@ -1,0 +1,23 @@
+DATAFILE Data/temp_dat_SS
+INTEGER nav_id nh5y1 cmy1 cca1 stagew1 classyr1 nhy1
+REAL temp1 w1
+MISSING -999999.0
+
+PEDFILE Data/hol1.dat
+PEDIGREE G am+p 1.0
+
+INBRFILE Program/inbreed.dat
+INBREEDING PEDIGREECODE=1 FINBR=3
+
+SNPMATRIX FIRST=2 LAST=46343 CENTER=p FORMAT='(i10,1x,92684i2)'
+SNPFILE Data/HOL_genotypes.txt
+CENTERFILE allele_hol_freq_cal_1col1.dat
+iCFILE Program/iHOL_w30_TZ_ref.bin
+iA22FILE PEDIGREE
+
+PARFILE SS/SS.PARIN
+
+Random nhy1
+
+MODEL
+temp1 = nh5y1 cmy1 cca1 stagew1 classyr1 nhy1 G(nav_id) ! weight = w1

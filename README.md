@@ -48,7 +48,7 @@ To use the package in another Julia project, activate that project and run `usin
 | Task | Start here |
 |---|---|
 | Fit a single trait and compare a truncated PCA design | [single_step.jl](examples/single_step.jl) |
-| Fit a weighted temperament model from five text files | [Temperament walkthrough](docs/temperament.md) |
+| Fit weighted temperament from a [MiX99 control file](examples/temperament/temperament.clim) or flat files | [Temperament walkthrough](docs/temperament.md#run-the-hol-model) |
 | Match unordered pedigree, genotype and record IDs | [identifiers.jl](examples/identifiers.jl) |
 | Compare altered and full Quaas–Pollak transformations | [groups.jl](examples/groups.jl) |
 | Fit correlated traits, regression slopes and maternal effects | [multitrait.jl](examples/multitrait.jl) |

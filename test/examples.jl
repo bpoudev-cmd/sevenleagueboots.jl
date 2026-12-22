@@ -100,6 +100,59 @@ include(joinpath(@__DIR__, "..", "examples", "temperament_mix99.jl"))
     @test vec(group_effects(fit,:G)) ≈ expected[14:16]
 end
 
+@testset "MiX99 temperament control file" begin
+    bundled = mix99_inputs(joinpath(DEMO_DIR, "temperament.clim"); progress_io=devnull)
+    @test bundled.var_nhy1 == 0.23426761
+    @test bundled.var_G == 0.23387126
+    @test bundled.var_residual == 1.8319894
+    @test RUN_PARAMETERS.polygenic_w == 0.3
+    mktempdir() do dir
+        template = read(joinpath(DEMO_DIR, "temperament.clim"), String)
+        model = joinpath(dir, "run.clim")
+        # A local control file can mix absolute and relative paths.
+        center = joinpath(dir, "p.dat")
+        source = replace(template, "allele_hol_freq_cal_1col1.dat" => center)
+        write(model, replace(source, "\n" => " \\\n"))
+        mkpath(joinpath(dir, "SS"))
+        par = joinpath(dir, "SS", "SS.PARIN")
+        write(par, "2 1 1 0.3\n1 1 1 1.9D-1\n3 1 1 1.75 ! residual\n")
+        inputs = mix99_inputs(model; progress_io=devnull)
+        @test inputs.centerfile == center
+        @test inputs.fixed_width
+        @test inputs.datafile == joinpath(dir, "Data", "temp_dat_SS")
+        @test inputs.pedfile == joinpath(dir, "Data", "hol1.dat")
+        @test inputs.inbrfile == joinpath(dir, "Program", "inbreed.dat")
+        @test inputs.snpfile == joinpath(dir, "Data", "HOL_genotypes.txt")
+        @test (inputs.var_nhy1, inputs.var_G, inputs.var_residual) == (0.19, 0.3, 1.75)
+        mkpath(dirname(inputs.datafile))
+        mkpath(dirname(inputs.inbrfile))
+        cp(joinpath(DEMO_DIR,"records.txt"), inputs.datafile)
+        cp(joinpath(DEMO_DIR,"pedigree.txt"), inputs.pedfile)
+        cp(joinpath(DEMO_DIR,"inbreeding.txt"), inputs.inbrfile)
+        write(center, "0.25\n0.7\n0.5\n")
+        @test read_frequencies(center, 3:4) == [0.7, 0.5]
+        open(inputs.snpfile, "w") do io
+            for line in eachline(joinpath(DEMO_DIR,"genotypes.txt"))
+                id, a, b, c = split(line)
+                println(io, lpad(id,10), ' ', "0$(a)0$(b)0$(c)99")
+            end
+        end
+        fit = fit_temperament(; inputs..., snp_columns=2:4, panel=2, progress_io=devnull).fit
+        @test fit.converged
+        @test fit.model.effects[1].cinv[1,1] ≈ 1/0.19
+        @test fit.model.effects[2].cinv[1,1] ≈ 1/0.3
+        @test fit.model.residual.diag ≈ [1.4,1.2,0.8,2,0.6,1.1,0.5] ./ 1.75
+        write(model, replace(source, "weight = w1" => "weight = temp1"))
+        @test_throws r"weighted model" mix99_inputs(model)
+        write(par, "1 1 1 1.0\n2 1 1 2.0\n")
+        @test_throws r"Missing variance" read_variances(par)
+        write(par, "1 1 1 1.0\n1 1 1 2.0\n")
+        @test_throws r"duplicate effect" read_variances(par)
+        write(center, "0.25\n2 0.7\n")
+        @test_throws r"throughout" read_frequencies(center, 2:3)
+    end
+end
+
 @testset "SNP file layouts" begin
     mktempdir() do directory
         n = length(SNP_COLUMNS)

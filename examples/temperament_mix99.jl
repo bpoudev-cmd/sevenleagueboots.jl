@@ -3,7 +3,8 @@
 # From the repository root, see docs/temperament.md for the input layout.
 # OPENBLAS_NUM_THREADS=1 julia --project=. --threads=8 examples/temperament_mix99.jl --demo
 #
-# To override the run parameters, pass POLYGENIC_W VAR_NHY1 VAR_G VAR_RESIDUAL
+# Use --mix99 FILE.clim [OUTPUT_TSV] to read the weighted HOL model and SS.PARIN.
+# For the demo or flat files, pass POLYGENIC_W VAR_NHY1 VAR_G VAR_RESIDUAL
 # before the optional OUTPUT_TSV.
 # The default is animal-equation GTABLUP. The CLI temporarily uses Julia's
 # thread count for BLAS during the final Cholesky. Set TEMPERAMENT_GT_METHOD
@@ -21,17 +22,67 @@ const FIXED_FACTORS = (:nh5y1, :cmy1, :cca1, :stagew1, :classyr1)
 const MIX99_MISSING = -999999.0
 const MIX99_ZERO_PARENT_GROUP = -99999999
 const SNP_COLUMNS = 2:46343  # Column 1 is the ID; these are SNPs 1 through 46342.
-const RUN_PARAMETERS = (
-    polygenic_w=0.30,        # Residual polygenic proportion
-    var_nhy1=0.23426761,     # SS.PARIN effect 1
-    var_G=0.23387126,        # SS.PARIN effect 2
-    var_residual=1.8319894,  # SS.PARIN effect 3, before weighting by w1
-)
 
 function report_progress(io, message; since=nothing)
     elapsed = isnothing(since) ? "" : @sprintf(" (%.3f s)", (time_ns() - since) / 1e9)
     println(io, '[', Dates.format(now(), "yyyy-mm-dd HH:MM:SS"), "] ", message, elapsed)
     flush(io)
+end
+
+# Accept this single-trait model only. Keep the weight clause after "!".
+function temperament_spec(path)
+    files = Dict{String,String}()
+    model = String[]
+    for line in eachline(path)
+        statement = strip(rstrip(strip(line), '\\'))
+        fields = split(statement; limit=2)
+        isempty(fields) && continue
+        key = uppercase(first(fields))
+        if key in ("DATAFILE","PEDFILE","INBRFILE","SNPFILE","CENTERFILE","ICFILE","PARFILE")
+            length(fields) == 2 || error("Missing $key path in $path")
+            haskey(files, key) && error("Duplicate $key in $path")
+            files[key] = normpath(joinpath(dirname(abspath(path)), strip(fields[2])))
+        else
+            push!(model, lowercase(join(split(statement), " ")))
+        end
+    end
+    return files, model
+end
+
+function read_variances(path)
+    # Single-trait PARFILE rows: effect, trait, trait, variance.
+    v = fill(NaN, 3)
+    for (number, line) in enumerate(eachline(path))
+        fields = split(first(split(line, '!'; limit=2)))
+        isempty(fields) && continue
+        length(fields) == 4 && fields[2:3] == ["1","1"] ||
+            error("$path:$number: expected effect 1 1 variance")
+        effect = parse(Int, fields[1])
+        effect in 1:3 || error("$path:$number: expected effect 1, 2 or 3")
+        isnan(v[effect]) || error("$path:$number: duplicate effect $effect")
+        variance = parse(Float64, replace(fields[4], r"[dD]" => "e"))
+        isfinite(variance) && variance > 0 || error("$path:$number: invalid variance")
+        v[effect] = variance
+    end
+    all(isfinite, v) || error("Missing variance for nhy1, G or residual in $path")
+    return (; var_nhy1=v[1], var_G=v[2], var_residual=v[3])
+end
+
+# Match the w30 iC build and the HOL single-trait parameter file.
+const RUN_PARAMETERS = (; polygenic_w=0.30,
+                        read_variances(joinpath(DEMO_DIR, "SS", "SS.PARIN"))...)
+
+function mix99_inputs(path; progress_io=stderr)
+    files, model = temperament_spec(path)
+    expected, terms = temperament_spec(joinpath(DEMO_DIR, "temperament.clim"))
+    keys(files) == keys(expected) && model == terms ||
+        error("Expected the weighted model and file directives in examples/temperament/temperament.clim")
+    variances = read_variances(files["PARFILE"])
+    report_progress(progress_io, "Using PARFILE variances. Julia rebuilds the genomic operator " *
+                    "with w=$(RUN_PARAMETERS.polygenic_w) and does not read the MiX99 iCFILE.")
+    return (; datafile=files["DATAFILE"], pedfile=files["PEDFILE"], inbrfile=files["INBRFILE"],
+            snpfile=files["SNPFILE"], centerfile=files["CENTERFILE"], fixed_width=true,
+            variances...)
 end
 
 function format_duration(seconds)
@@ -236,7 +287,7 @@ function read_fixed_width_snps!(calls, row, line, snp_columns, missing_code, pat
     return id
 end
 
-function read_snps(path, snp_columns; missing_code=3, progress_io::IO=stderr)
+function read_snps(path, snp_columns; missing_code=3, fixed_width=false, progress_io::IO=stderr)
     3 <= missing_code <= 9 || error("Expected a single-digit missing SNP code from 3 to 9")
     report_progress(progress_io, "Counting genotype records in $path")
     started = time_ns()
@@ -254,8 +305,8 @@ function read_snps(path, snp_columns; missing_code=3, progress_io::IO=stderr)
         row += 1
         if row == 1
             last_column = last(snp_columns)
-            delimited = ncodeunits(line) < 11 + 2 * (last_column - 1) ||
-                        has_delimited_snps(line, last_column)
+            delimited = !fixed_width && (ncodeunits(line) < 11 + 2 * (last_column - 1) ||
+                                         has_delimited_snps(line, last_column))
             layout = delimited ? "whitespace-delimited fields" : "fixed-width fields"
             report_progress(progress_io, "Reading SNP records as $layout")
         end
@@ -274,15 +325,19 @@ end
 function read_frequencies(path, snp_columns)
     first_snp, last_snp = first(snp_columns) - 1, last(snp_columns) - 1
     p = fill(NaN, length(snp_columns))
+    columns = row = 0
     for line in eachline(path)
         fields = split(line)
         isempty(fields) && continue
-        length(fields) == 2 || error("Expected marker number and allele frequency in $path")
-        marker = parse(Int, fields[1])
+        row += 1
+        row == 1 && (columns = length(fields))
+        length(fields) == columns && columns in (1, 2) ||
+            error("Expected frequencies or marker-number/frequency pairs throughout $path")
+        marker = columns == 1 ? row : parse(Int, fields[1])
         first_snp <= marker <= last_snp || continue
         j = marker - first_snp + 1
         isnan(p[j]) || error("Duplicate allele frequency for SNP $marker")
-        frequency = parse(Float64, fields[2])
+        frequency = parse(Float64, fields[end])
         0 <= frequency <= 1 || error("Invalid allele frequency for SNP $marker")
         p[j] = frequency
     end
@@ -311,7 +366,8 @@ function fit_temperament(;
     inbrfile=joinpath(data_dir, "inbreeding.txt"),
     snpfile=joinpath(data_dir, "genotypes.txt"),
     centerfile=joinpath(data_dir, "frequencies.txt"),
-    snp_columns=SNP_COLUMNS, missing_snp_code=3, panel=128, gtab_method=:direct, factor_threads=nothing,
+    snp_columns=SNP_COLUMNS, missing_snp_code=3, fixed_width=false,
+    panel=128, gtab_method=:direct, factor_threads=nothing,
     rtol=1e-8, maxiter=5000, stage=run_stage, panel_observer=nothing,
     progress_io::IO=stderr,
 )
@@ -344,7 +400,8 @@ function fit_temperament(;
     started = time_ns()
     frequencies = stage(:frequencies, read_frequencies, centerfile, snp_columns)
     report_progress(progress_io, "Read $(length(frequencies)) allele frequencies"; since=started)
-    genotyped, dosages = stage(:genotypes, read_snps, snpfile, snp_columns; missing_code=missing_snp_code, progress_io)
+    genotyped, dosages = stage(:genotypes, read_snps, snpfile, snp_columns;
+                               missing_code=missing_snp_code, fixed_width, progress_io)
 
     report_progress(progress_io, "Centering and scaling the SNP design")
     started = time_ns()
@@ -396,10 +453,16 @@ end
 
 function main(args)
     demo = !isempty(args) && first(args) == "--demo"
-    demo && (args = args[2:end])
-    inputs = demo ? (; data_dir=DEMO_DIR, snp_columns=2:4, panel=2) : NamedTuple()
-    length(args) in (0, 1, 4, 5) ||
-        error("Usage: temperament_mix99.jl [--demo] [POLYGENIC_W VAR_NHY1 VAR_G VAR_RESIDUAL] [OUTPUT_TSV]")
+    if !isempty(args) && first(args) == "--mix99"
+        length(args) in (2, 3) || error("Usage: temperament_mix99.jl --mix99 FILE.clim [OUTPUT_TSV]")
+        inputs = mix99_inputs(args[2])
+        args = args[3:end]
+    else
+        demo && (args = args[2:end])
+        inputs = demo ? (; data_dir=DEMO_DIR, snp_columns=2:4, panel=2) : NamedTuple()
+        length(args) in (0, 1, 4, 5) ||
+            error("Usage: temperament_mix99.jl [--demo] [POLYGENIC_W VAR_NHY1 VAR_G VAR_RESIDUAL] [OUTPUT_TSV]")
+    end
     gtab_method = Symbol(get(ENV,"TEMPERAMENT_GT_METHOD","direct"))
     factor_threads = Threads.nthreads()
     if length(args) >= 4

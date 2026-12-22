@@ -14,7 +14,56 @@ OPENBLAS_NUM_THREADS=1 julia --threads=4 --project=. examples/temperament_mix99.
 
 The demo uses seven pedigree animals, four genotyped animals, three SNPs and a panel width of two. It includes a missing call, a missing phenotype, shuffled input IDs and unknown parent groups. The default output is `temperament_demo_ebv.tsv`. The first animal ID is 160 and its EBV should be approximately −0.00291123. Progress goes to standard error.
 
-## Model and parameters
+## Run the HOL model
+
+[temperament.clim](../examples/temperament/temperament.clim) contains the native MiX99
+control statements, including the weighted model
+
+```text
+Random nhy1
+
+MODEL
+temp1 = nh5y1 cmy1 cca1 stagew1 classyr1 nhy1 G(nav_id) ! weight = w1
+```
+
+Keep a private copy in the HOL run directory alongside `Data/`, `Program/`
+and `SS/`. Set `CENTERFILE` to the location of the reference frequencies.
+You can also use your existing control file with absolute paths. For native
+MiX99, use the HOL directory as the working directory for relative paths.
+The Julia driver resolves relative paths against the control file's directory.
+
+From the package root, choose the first command for EBVs or the second for
+a [single profiling report](scaling.md#profiling-a-fit).
+
+```sh
+OPENBLAS_NUM_THREADS=1 julia --threads=8 --project=. examples/temperament_mix99.jl --mix99 /path/to/HOL/temperament.clim estimates.tsv
+OPENBLAS_NUM_THREADS=1 julia --threads=8 --project=. benchmark/profile.jl --mix99 /path/to/HOL/temperament.clim
+```
+
+The Julia reader accepts this specific model. It checks the declarations
+against the bundled template, including the weight clause. Blank lines,
+extra spaces, keyword case and trailing backslashes are tolerated.
+
+- `PEDIGREE G am+p 1.0` uses the animal pedigree and the example's random
+  parent groups. Inbreeding IDs come from column 1 and coefficients from
+  column 3. Julia derives the genotyped pedigree precision from this pedigree.
+- `SNPMATRIX` reads an I10 ID, skips one character and decodes I2 fields
+  for columns 2 through 46,343 inclusive. Any remaining fields in the
+  `92684i2` format are outside the selected range. Julia centers at twice
+  the counted-allele frequency and imputes missing calls at that mean.
+- The supported single-trait `SS.PARIN` layout has three rows of
+  `effect 1 1 variance`. Effects 1, 2 and 3 supply the variances for
+  `nhy1`, `G` and the residual respectively. The reader rejects missing,
+  duplicate or invalid components. The fitted residual precision is
+  `w1 / var_residual`.
+
+**Genomic operator.** Native MiX99 uses the supplied `iCFILE` and
+`iA22FILE PEDIGREE`. Julia rebuilds its operator with the same
+`w=0.30` polygenic proportion as the HOL iC build, equal marker weights, scaling by
+`1/sum(2p(1-p))` and altered QP. It does not import the binary iC file.
+Verify those choices against the iC build before comparing EBVs by ID.
+
+## Model and default parameters
 
 For observed record $i$, the model is
 
@@ -23,7 +72,7 @@ y_i = x_i^\top\beta + h_{\mathrm{nhy1}(i)} + u_{\mathrm{animal}(i)} + e_i,
 \qquad \mathrm{Var}(e_i) = \sigma_e^2 / \mathrm{w1}_i.
 $$
 
-| Term | Treatment | Value used by the driver |
+| Term | Treatment | Demo and flat-file default |
 |---|---|---:|
 | `nh5y1`, `cmy1`, `cca1`, `stagew1`, `classyr1` | Categorical fixed effects, full-rank basis selected by sparse QR | — |
 | `nhy1` | Independent random levels including code zero | 0.23426761 |
@@ -31,9 +80,9 @@ $$
 | Residual | Variance before weighting | 1.8319894 |
 | `polygenic_w` | Proportion of $A_{gg}$ in $G$ | 0.30 |
 
-The three variances follow the effect order in the original parameter file. The residual precision is `w1 / 1.8319894`. The genomic design centers calls at $2p$ and uses equal relative marker variances. The driver uses altered QP and independent random parent groups with a group-to-genetic variance ratio of 1.0.
+The demo and flat-file runs read the bundled [SS.PARIN](../examples/temperament/SS/SS.PARIN). Their default residual precision is `w1 / 1.8319894`. The genomic design centers calls at $2p$ and uses equal relative marker variances. The driver uses altered QP and independent random parent groups with a group-to-genetic variance ratio of 1.0.
 
-## Use local data
+## Use flat files without a control file
 
 Point `TEMPERAMENT_DIR` to a private directory containing these five headerless files. Without the variable the driver looks under `data/temperament` in the repository. The CLI uses 46,342 markers and `panel=128` for a full run.
 
@@ -43,7 +92,7 @@ Point `TEMPERAMENT_DIR` to a private directory containing these five headerless 
 | `pedigree.txt` | Animal ID, sire, dam, optional block. Animal IDs are positive. Negative parent IDs denote groups. This driver maps zero parents to the shared group −99999999. |
 | `inbreeding.txt` | Animal ID, unused field, inbreeding coefficient. Each pedigree ID needs a coefficient. |
 | `genotypes.txt` | Animal ID followed by dosages 0, 1 or 2. Code 3 means missing. The reader accepts whitespace-separated fields or a 10-character ID, one separator and two-character SNP fields. |
-| `frequencies.txt` | One-based SNP number and reference frequency of the counted allele. SNP 1 corresponds to file column 2 in the genotype file. |
+| `frequencies.txt` | One frequency per line in SNP order, or one-based SNP number and reference frequency of the counted allele. SNP 1 corresponds to file column 2 in the genotype file. |
 
 ```sh
 export TEMPERAMENT_DIR=/path/to/inputs

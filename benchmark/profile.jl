@@ -126,6 +126,7 @@ end
 function profile_run(args)
     mode = get(args,1,"--synthetic")
 
+    inputs = NamedTuple()
     sim = mode == "--synthetic"
     demo = mode == "--demo"
     if sim && length(args) in (0,1,4)
@@ -134,8 +135,11 @@ function profile_run(args)
         b = 2
     elseif mode == "--temperament" && length(args) <= 2
         b = parse(Int, get(args,2,"128"))
+    elseif mode == "--mix99" && length(args) in (2,3)
+        inputs = mix99_inputs(args[2])
+        b = parse(Int, get(args,3,"128"))
     else
-        error("Use --synthetic [N M PANEL], --demo or --temperament [PANEL]")
+        error("Use --synthetic [N M PANEL], --demo, --temperament [PANEL] or --mix99 FILE.clim [PANEL]")
     end
     b > 0 && (!sim || min(n,m) > 0) || error("Use positive dimensions and panel width")
     method = Symbol(get(ENV, "TEMPERAMENT_GT_METHOD", "direct"))
@@ -150,8 +154,8 @@ function profile_run(args)
         if sim
             return warm ? synthetic(run,4096,33,16,method) : synthetic(run,n,m,b,method)
         end
-        inputs = warm || demo ? fixture : (; panel=b)
-        fit_temperament(; inputs..., gtab_method=method, factor_threads=threads,
+        options = warm || demo ? fixture : (; inputs..., panel=b)
+        fit_temperament(; options..., gtab_method=method, factor_threads=threads,
                         progress_io=warm ? devnull : stderr,
                         stage=run, panel_observer=observer(run)).fit
     end
@@ -166,8 +170,9 @@ function profile_run(args)
     @printf(io, "Julia-visible memory %.1f GiB\n", Sys.total_memory()/2^30)
     println(io, "Julia threads=$threads BLAS threads=$(BLAS.get_num_threads()) $(BLAS.get_config())")
     println(io, "mode=$(mode[3:end]) method=$method panel=$(method === :direct ? b : "unused")")
+    source = mode == "--mix99" ? "PARFILE" : "defaults"
     println(io, sim ? "seed=332 w=0.2 rtol=1e-7 maxiter=300" :
-            "temperament defaults w=$(RUN_PARAMETERS.polygenic_w) rtol=1e-8 maxiter=5000")
+            "temperament $source w=$(RUN_PARAMETERS.polygenic_w) rtol=1e-8 maxiter=5000")
     !sim && method === :direct && println(io, "Cholesky threads=$threads")
     println(io, "After small warm-up. Stage times include sampling and any remaining compilation.")
     println(io, "Interval=$delay s. Top project call sites (% of matched stacks including callees).")
