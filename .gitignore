@@ -1,0 +1,32 @@
+# Julia environments and diagnostics
+/Manifest.toml
+/Manifest-v*.toml
+*.cov
+*.mem
+*.jl.cov
+*.jl.mem
+*.prof
+*.log
+
+# Local evaluation files and generated results
+/data/
+/results/
+/output/
+*.bed
+*.bim
+*.fam
+*.pgen
+*.pvar
+*.psam
+*.bin
+*.tsv
+.env
+.env.*
+*.local.jl
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*~

@@ -1,0 +1,140 @@
+# Run with julia --project=. test/examples.jl from the repository root.
+using Test
+
+@testset "Self-contained Julia examples" begin
+    for script in ("single_step", "genomic", "groups", "identifiers", "multitrait")
+        @testset "$script" begin
+            example = Module()
+            Base.include(example, joinpath(@__DIR__, "..", "examples", script * ".jl"))
+            # The genomic example checks both fits inside a local loop.
+            if script == "genomic"
+                @test size(example.z) == (100, 30)
+            else
+                @test example.fit.converged
+                @test all(isfinite, example.fit.x)
+            end
+        end
+    end
+end
+
+module TemperamentExample
+using Test
+include(joinpath(@__DIR__, "..", "examples", "temperament_mix99.jl"))
+
+@testset "Weighted temperament fit against dense altered QP" begin
+    pedfile = joinpath(DEMO_DIR, "pedigree.txt")
+    inbrfile = joinpath(DEMO_DIR, "inbreeding.txt")
+    datafile = joinpath(DEMO_DIR, "records.txt")
+    prior_threads = BLAS.get_num_threads()
+    log = IOBuffer()
+    ped_ids = [160, 110, 150, 100, 130, 120, 140]
+    sire = [150, -10, 130, 0, 100, 100, 110]
+    dam = [140, 0, 120, -20, 110, 110, -20]
+    w = 0.3
+    var_nhy1, var_G, var_residual = 0.23426761, 0.23387126, 1.8319894
+    fit, fixed_labels = fit_temperament(;
+        data_dir=DEMO_DIR, snp_columns=2:4, panel=1, factor_threads=Threads.nthreads(),
+        progress_io=log, rtol=1e-11)
+    @test BLAS.get_num_threads() == prior_threads
+    @test fit.converged
+    messages = String(take!(log))
+    @test occursin("panels 3/3 complete", messages)
+    @test occursin("estimated panel time remaining", messages)
+    @test occursin("PCG iteration", messages)
+    ped = read_pedigree(pedfile,inbrfile)
+    @test ped.inbreeding == [0.125,0,0.25,0,0,0,0]
+    @test group_ids(fit,:G) == [-10,-20,-99999999]
+    @test group_model(fit,:G).qp === :altered
+    @test group_model(fit,:G).group_variance_ratio == 1
+    @test level_ids(fit,:G) == ped_ids
+    @test level_ids(fit,:nhy1) == [0,1,2]
+    @test length(fixed_labels) == 3
+    @test length(fit.model.y) == 7
+    @test fit.model.residual.diag ≈ [1.4,1.2,0.8,2,0.6,1.1,0.5] ./ var_residual
+    # Compare to a dense mixed model constructed from parent transmission and
+    # the defining altered-QP precision blocks.
+    idrow = Dict(id => j for (j,id) in enumerate(ped_ids))
+    groups = [-10,-20,-99999999]
+    groupcol = Dict(id => j for (j,id) in enumerate(groups))
+    P = Matrix{Float64}(I,7,7)
+    B = zeros(7,3)
+    D = zeros(7)
+    for i in eachindex(ped_ids)
+        parental_F = Float64[]
+        for parent in (sire[i], dam[i])
+            if parent > 0
+                P[i,idrow[parent]] = -0.5
+                push!(parental_F, ped.inbreeding[idrow[parent]])
+            else
+                B[i, groupcol[parent == 0 ? -99999999 : parent]] += 0.5
+                push!(parental_F,-1.0)
+            end
+        end
+        D[i] = (2 - sum(parental_F)) / 4
+    end
+    A = inv(P) * Diagonal(D) * inv(P)'
+    Q = P \ B
+    g = [idrow[id] for id in [160,120,150,140]]
+    p = [0.25,0.7,0.5]
+    Z = ([2 1 1; 0 1.4 0; 1 2 2; 2 1 0] .- 2p') / sqrt(sum(2 .* p .* (1 .- p)))
+    G = (1-w)*Z*Z' + w*A[g,g]
+    Hinv = inv(A)
+    Hinv[g,g] += inv(G) - inv(A[g,g])
+    HAinv = inv(A)
+    HAinv[g,g] -= inv(A[g,g])
+    penalty = [Hinv -HAinv*Q; -Q'*HAinv Q'*HAinv*Q+I] / var_G
+
+    data = read_temperament(datafile)
+    X, _ = fixed_design(data.classes)
+    N = Float64.(data.nhy1 .== [0 1 2])
+    W = Float64.(data.nav_id .== reshape(ped_ids,1,:))
+    M = [Matrix(X) N W zeros(7,3)]
+    Rinv = Diagonal(data.w1 ./ var_residual)
+    C = M' * Rinv * M
+    C[4:6,4:6] += Matrix(I,3,3) / var_nhy1
+    C[7:16,7:16] += penalty
+    expected = C \ (M' * Rinv * data.temp1)
+    @test fixed_effects(fit) ≈ expected[1:3]
+    @test vec(breeding_values(fit,:nhy1)) ≈ expected[4:6]
+    @test vec(breeding_values(fit,:G)) ≈ expected[7:13]
+    @test vec(group_effects(fit,:G)) ≈ expected[14:16]
+end
+
+@testset "SNP file layouts" begin
+    mktempdir() do directory
+        n = length(SNP_COLUMNS)
+        genotypes = repeat([0, 1, 2, 9], cld(n, 4))[1:n]
+        # Exactly 92,695 bytes and 46,343 fields including the animal ID.
+        line = lpad(1234567890, 10) * " " * join(genotypes, " ") * "\n"
+        @test ncodeunits(line) == 92695
+        @test length(split(line)) == 46343
+        path = joinpath(directory, "delimited")
+        write(path, line * "42\t" * join(reverse(genotypes), "\t") * "\r\n")
+        log = IOBuffer()
+        ids, dosages = read_snps(path, SNP_COLUMNS; missing_code=9, progress_io=log)
+        @test ids == [1234567890, 42]
+        @test size(dosages) == (2, n)
+        @test dosages.calls[1,:] == replace(genotypes, 9 => 3)
+        @test dosages.calls[2,:] == replace(reverse(genotypes), 9 => 3)
+        @test isnan(dosages[1, 4])
+        @test occursin("whitespace-delimited fields", String(take!(log)))
+        fixed = joinpath(directory, "fixed")
+        write(fixed, lpad(123, 10) * " " * join(lpad.(genotypes, 2, '0')) * "\n")
+        ids, dosages = read_snps(fixed, SNP_COLUMNS; missing_code=9, progress_io=log)
+        @test ids == [123]
+        @test dosages.calls[1,:] == replace(genotypes, 9 => 3)
+        @test occursin("fixed-width fields", String(take!(log)))
+        write(path, "123   0\t1  9   2  4\n7 0  2\t1   0 2\n")
+        ids, dosages = read_snps(path, 3:5; missing_code=9, progress_io=log)
+        @test ids == [123, 7]
+        @test dosages.calls == [1 3 2; 2 1 0]
+        write(path, "123 1 2\n7 0\n")
+        @test_throws r":2: expected at least 3 fields" read_snps(path, 2:3; progress_io=log)
+        write(path, "123 1 2\n7 0 x\n")
+        @test_throws r":2: invalid SNP field in column 3" read_snps(path, 2:3; progress_io=log)
+        write(path, "123 1 2\n7 0 6\n")
+        @test_throws r":2: unexpected SNP code 6 in column 3" read_snps(path, 2:3; progress_io=log)
+    end
+end
+
+end # module
