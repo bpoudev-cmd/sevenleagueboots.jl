@@ -1,5 +1,62 @@
 # Scaling a run
 
+## Profiling a fit
+
+From the repository root, run one of these commands in a fresh process.
+The first uses only synthetic inputs. The second sets the number of genotyped
+animals, marker count and panel width explicitly.
+
+```sh
+OPENBLAS_NUM_THREADS=1 julia --threads=4 --project=. benchmark/profile.jl
+OPENBLAS_NUM_THREADS=1 julia --threads=4 --project=. benchmark/profile.jl --synthetic 65536 1024 128
+```
+
+The default is 32,768 animals, 512 markers and width 64. Each group of four
+offspring shares a sire. The synthetic fit uses two records per offspring,
+an intercept and independent uniform calls (0, 1 or 2) stored as one byte
+each, with frequencies set to 0.5. This exercises the temperament decoder.
+The BED benchmark below uses a different representation.
+
+For the weighted [temperament fit](temperament.md), first try the tiny demo.
+Only the second command reads your five local files and runs the full fit.
+An optional width after `--temperament` overrides the default 128. Check
+[memory requirements](#resource-planning) first. Both use the example’s
+default parameters and respect `TEMPERAMENT_GT_METHOD=augmented`, as does
+the synthetic profiler. Direct is the default.
+
+```sh
+OPENBLAS_NUM_THREADS=1 julia --threads=4 --project=. benchmark/profile.jl --demo
+TEMPERAMENT_DIR=/path/to/inputs OPENBLAS_NUM_THREADS=1 julia --threads=8 --project=. benchmark/profile.jl --temperament
+```
+
+**Attach just the printed `slb-profile-*.txt` file** from the working directory.
+The driver writes it once at the end and skips EBV export. Progress on the
+terminal can include local paths. The report excludes those messages, raw
+records, IDs, EBVs and command arguments. Review the hardware, revision,
+aggregate dimensions and fit diagnostics before sharing.
+
+### Reading a profile
+
+- Compare stage wall times, allocated MiB and garbage collection (GC) time.
+  The panel breakdown is part of setup. The product rate counts the actual
+  marker pairs, including the last short panel. Post-panel time includes the
+  last callback and Cholesky. Peak RSS covers the whole Julia process.
+- Within each stage, up to 12 locations are ranked by the innermost project
+  frame on each sampled thread stack. For example, a BLAS call contributes
+  to the line that invoked it. Percentages use only stacks with a project
+  frame. Threads can wait on other threads. Check wall times before deciding
+  where to optimize.
+- A small synthetic warm-up precedes measurement. Timings include sampling
+  and any remaining compilation. They exclude stack analysis between stages
+  and construction of arguments outside the measured calls. Use the same
+  inputs, thread counts and method for comparisons. Check convergence,
+  iterations and verified residual alongside time.
+- Tiny stages can have zero samples. For better coverage, increase the
+  workload or adjust `SLB_SAMPLE_SECONDS` (default 0.001 for synthetic/demo,
+  0.5 for full temperament). Each stage has a fresh 10-million-pointer
+  buffer. If the report flags a full buffer, increase the interval.
+  Use a fresh process because profiling resets Julia's global sample buffer.
+
 ## Synthetic single-step benchmark (v0.1.0)
 
 Two million genotyped offspring share 500,000 ungenotyped sires in families of four. Dams are unknown. Each offspring has two independent scalar records, giving four million rows. The fit includes one intercept, a single additive effect with unit variance, unit residual variance and $w=0.2$. The tolerance is $10^{-7}$. Genotypes are independent synthetic binomial calls stored as two-bit PLINK BED. This is a throughput and memory test. It does not model inheritance, selection, genetic trends or linkage disequilibrium.

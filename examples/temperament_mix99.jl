@@ -40,11 +40,12 @@ function format_duration(seconds)
     return @sprintf("%02d:%02d:%02d", hours, minutes, seconds)
 end
 
-function marker_panel_logger(io, n, m, factor_threads, chol_start)
+function marker_panel_logger(io, n, m, factor_threads, chol_start, observer=nothing)
     started = time_ns()
     cols = pairs = first_cols = first_pairs = 0
     setup_s = product_s = 0.0
     return function (done, total, work_done, work_total, stats)
+        isnothing(observer) || observer(done, total, work_done, work_total, stats)
         if done == 0
             report_progress(io, "Prepared pedigree and workspace for $total GTABLUP panels"; since=started)
             started = time_ns()
@@ -289,6 +290,18 @@ function read_frequencies(path, snp_columns)
     return p
 end
 
+# The profiling driver can measure the same operations without parsing progress logs.
+run_stage(name, f, args...; kwargs...) = f(args...; kwargs...)
+
+function assemble_model(data, X, H, var_nhy1, var_G, var_residual, qp)
+    # Use the observed nhy1 codes as I levels, including zero if present.
+    nhy1 = Effect(:nhy1, Independent(sort!(unique(data.nhy1)); unknown=missing),
+                   data.nhy1; covariance=var_nhy1)
+    G = Effect(:G, H, data.nav_id; covariance=var_G, qp,
+               group_effect=:random, group_variance_ratio=1.0)
+    Model(data.temp1, X, nhy1, G; residual_precision=data.w1 ./ var_residual)
+end
+
 function fit_temperament(;
     polygenic_w=RUN_PARAMETERS.polygenic_w, var_nhy1=RUN_PARAMETERS.var_nhy1,
     var_G=RUN_PARAMETERS.var_G, var_residual=RUN_PARAMETERS.var_residual, qp=:altered,
@@ -299,7 +312,7 @@ function fit_temperament(;
     snpfile=joinpath(data_dir, "genotypes.txt"),
     centerfile=joinpath(data_dir, "frequencies.txt"),
     snp_columns=SNP_COLUMNS, missing_snp_code=3, panel=128, gtab_method=:direct, factor_threads=nothing,
-    rtol=1e-8, maxiter=5000,
+    rtol=1e-8, maxiter=5000, stage=run_stage, panel_observer=nothing,
     progress_io::IO=stderr,
 )
     all(v -> isfinite(v) && v > 0, (var_nhy1, var_G, var_residual)) ||
@@ -316,26 +329,26 @@ function fit_temperament(;
     end
     report_progress(progress_io, "Reading phenotype records from $datafile")
     started = time_ns()
-    data = read_temperament(datafile)
+    data = stage(:records, read_temperament, datafile)
     report_progress(progress_io, "Kept $(length(data.temp1)) observed temp1 records"; since=started)
 
     report_progress(progress_io, "Building the fixed-effect design")
     started = time_ns()
-    X, fixed_labels = fixed_design(data.classes)
+    X, fixed_labels = stage(:design, fixed_design, data.classes)
     report_progress(progress_io, "Built fixed-effect design with $(size(X, 2)) independent columns";
                     since=started)
-    ped = read_pedigree(pedfile, inbrfile; progress_io)
+    ped = stage(:pedigree, read_pedigree, pedfile, inbrfile; progress_io)
     # Center on 2p and use the package's default equal SNP variances,
     # scaled by 1/sum(2p(1-p)). Check this scaling against the iC build.
     report_progress(progress_io, "Reading reference allele frequencies from $centerfile")
     started = time_ns()
-    frequencies = read_frequencies(centerfile, snp_columns)
+    frequencies = stage(:frequencies, read_frequencies, centerfile, snp_columns)
     report_progress(progress_io, "Read $(length(frequencies)) allele frequencies"; since=started)
-    genotyped, dosages = read_snps(snpfile, snp_columns; missing_code=missing_snp_code, progress_io)
+    genotyped, dosages = stage(:genotypes, read_snps, snpfile, snp_columns; missing_code=missing_snp_code, progress_io)
 
     report_progress(progress_io, "Centering and scaling the SNP design")
     started = time_ns()
-    Z = Markers(dosages; frequencies)
+    Z = stage(:markers, Markers, dosages; frequencies)
     report_progress(progress_io, "Prepared the SNP design"; since=started)
     description = gtab_method === :direct ? "up to $panel SNPs per panel" : "augmented equations"
     report_progress(progress_io, "Building GTABLUP for $(size(Z, 1)) animals and $(size(Z, 2)) SNPs " *
@@ -344,9 +357,9 @@ function fit_temperament(;
     prev_blas = BLAS.get_num_threads()
     chol_start = Ref(UInt64(0))
     panel_callback = gtab_method === :direct ?
-        marker_panel_logger(progress_io, size(Z)..., factor_threads, chol_start) : nothing
+        marker_panel_logger(progress_io, size(Z)..., factor_threads, chol_start, panel_observer) : nothing
     H = try
-        GTABLUP(Z; pedigree=ped, genotyped, w=polygenic_w, panel, panel_callback,
+        stage(:setup, GTABLUP, Z; pedigree=ped, genotyped, w=polygenic_w, panel, panel_callback,
                 method=gtab_method)
     finally
         if !isnothing(factor_threads) && BLAS.get_num_threads() != prev_blas
@@ -360,12 +373,7 @@ function fit_temperament(;
 
     report_progress(progress_io, "Assembling the weighted mixed model")
     started = time_ns()
-    # Use the observed nhy1 codes as I levels, including zero if present.
-    nhy1 = Effect(:nhy1, Independent(sort!(unique(data.nhy1)); unknown=missing),
-                   data.nhy1; covariance=var_nhy1)
-    G = Effect(:G, H, data.nav_id; covariance=var_G, qp,
-               group_effect=:random, group_variance_ratio=1.0)
-    model = Model(data.temp1, X, nhy1, G; residual_precision=data.w1 ./ var_residual)
+    model = stage(:model, assemble_model, data, X, H, var_nhy1, var_G, var_residual, qp)
     report_progress(progress_io, "Assembled the weighted mixed model"; since=started)
 
     report_progress(progress_io, "Starting PCG solver (rtol=$rtol, maxiter=$maxiter)")
@@ -378,7 +386,7 @@ function fit_temperament(;
         report_progress(progress_io, message; since=previous_iteration)
         previous_iteration = time_ns()
     end
-    fit = solve(model; rtol, maxiter, callback=report_iteration)
+    fit = stage(:solve, solve, model; rtol, maxiter, callback=report_iteration)
     fit.converged || error("PCG stopped after $(fit.iterations) iterations " *
                            "with relative residual $(fit.relative_residual)")
     report_progress(progress_io, "PCG converged in $(fit.iterations) iterations, " *

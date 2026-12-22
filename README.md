@@ -64,6 +64,7 @@ OPENBLAS_NUM_THREADS=1 julia --threads=4 --project=. examples/temperament_mix99.
 
 - **Inputs.** Use `Markers` for raw dosages or `plink` for SNP-major BED. Check allele orientation, row IDs, frequencies and missing codes. The [model guide](docs/models.md) covers inbreeding, parent groups, covariance structures and prediction order.
 - **Memory.** Direct setup allocates an $m \times m$ Float64 array for $m$ markers. At 46,342 markers that array alone uses about 16 GiB. See [resource planning](docs/scaling.md#resource-planning) for panel and pedigree storage.
+- **Profiling.** Run `OPENBLAS_NUM_THREADS=1 julia --threads=4 --project=. benchmark/profile.jl` for one shareable `slb-profile-*.txt` report. [Profile a larger fit or local temperament data](docs/scaling.md#profiling-a-fit).
 - **Throughput.** Run [direct_panel.jl](benchmark/direct_panel.jl) to measure marker products or [scale.jl](benchmark/scale.jl) to time a complete synthetic setup and solve. The [scaling guide](docs/scaling.md) specifies input sizes and timing boundaries.
 - **Validation.** Check convergence and compare predictions on held-out data. The package assumes known variance components and does not estimate reliability.
 
