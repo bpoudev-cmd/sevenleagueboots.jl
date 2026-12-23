@@ -73,6 +73,42 @@ decoding and stops on a mismatch. Omit the variable to count automatically.
 `1/sum(2p(1-p))` and altered QP. It does not import the binary iC file.
 Verify those choices against the iC build before comparing EBVs by ID.
 
+## Compare the experimental byte kernel with MiX99
+
+For a single-trait HOL run with **complete 0/1/2 calls**, set
+`TEMPERAMENT_KERNEL=byte`. This changes the two genotype matrix-vector
+products in PCG. It keeps dosages in the original byte matrix, centers them
+in registers and accumulates in Float64. The direct factorization still uses
+Float64 panels. The default `TEMPERAMENT_KERNEL=tiled` supports missing calls.
+The byte kernel rejects missing calls, including the one in the bundled demo.
+
+For a run with exactly 854,410 genotype rows, the following commands use eight
+Julia threads and skip the counting pass. Omit `TEMPERAMENT_SNP_ROWS` for
+a different or unknown row count. **Choose one command per evaluation.**
+The first writes EBVs. The second also collects a separate timing report.
+
+```sh
+export TEMPERAMENT_SNP_ROWS=854410 OPENBLAS_NUM_THREADS=1
+export TEMPERAMENT_KERNEL=byte TEMPERAMENT_GT_METHOD=direct
+julia --threads=8 --project=. examples/temperament_mix99.jl --mix99 /path/to/HOL/temperament.clim hol_byte.tsv
+julia --threads=8 --project=. benchmark/profile.jl --mix99 /path/to/HOL/temperament.clim --ebv hol_byte_profiled.tsv
+```
+
+The example defaults to `temperament_byte_ebv.tsv` for the byte kernel.
+The profiler writes EBVs only when requested with `--ebv OUTPUT_TSV` at
+the end of the command. Use a fresh output name because the writer replaces
+the destination after convergence. The profile records the selected kernel.
+Keep the EBV file private when sharing the `slb-profile-*.txt` report.
+
+The two tab-separated columns are `nav_id` and `EBV_temp1`. Each pedigree
+animal has one row, including ungenotyped animals. The value is its total
+genetic effect, excluding separate parent-group coefficients and the herd-year
+effect. Join to the MiX99 animal estimates by ID and check unmatched IDs
+before comparing values. For a Julia baseline, rerun with
+`TEMPERAMENT_KERNEL=tiled` and a different output filename. The two kernels
+sum in different orders, so compare residuals and numerical differences.
+The Julia fit still rebuilds its own genomic operator.
+
 ## Model and default parameters
 
 For observed record $i$, the model is

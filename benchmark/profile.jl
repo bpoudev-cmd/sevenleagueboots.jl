@@ -144,6 +144,13 @@ end
 function profile_run(args)
     mode = get(args,1,"--synthetic")
 
+    ebv_output = nothing
+    if length(args) >= 2 && args[end-1] == "--ebv"
+        mode in ("--mix99", "--temperament", "--demo") || error("--ebv requires a temperament fit")
+        ebv_output = last(args)
+        isempty(ebv_output) && error("Supply an EBV output path")
+        args = args[1:end-2]
+    end
     inputs = NamedTuple()
     sim = mode == "--synthetic"
     demo = mode == "--demo"
@@ -162,6 +169,7 @@ function profile_run(args)
     b > 0 && (!sim || min(n,m) > 0) || error("Use positive dimensions and panel width")
     method = Symbol(get(ENV, "TEMPERAMENT_GT_METHOD", "direct"))
     method in (:direct,:augmented) || error("Choose direct or augmented")
+    kernel = sim ? :tiled : temperament_kernel()
     delay = sampling_interval(mode)
     if iszero(delay)
         println(stderr, "Stage timings and allocations only. Native stack sampling is off.")
@@ -177,7 +185,9 @@ function profile_run(args)
             return warm ? synthetic(run,4096,33,16,method) : synthetic(run,n,m,b,method)
         end
         options = warm || demo ? fixture : (; inputs..., panel=b)
+        # The warm-up fixture contains a missing call, so use the tiled reader for it.
         fit_temperament(; options..., gtab_method=method, factor_threads=threads,
+                        kernel=warm ? :tiled : kernel,
                         progress_io=warm ? devnull : stderr,
                         stage=run, panel_observer=observer(run)).fit
     end
@@ -186,14 +196,14 @@ function profile_run(args)
     workload(Run(warm=true))
     GC.gc()
     output = "slb-profile-$(Dates.format(now(), "yyyymmdd-HHMMSS-sss")).txt"
-    open(output, "w") do io
+    fit = open(output, "w") do io
         println(stderr, "Writing profile to $output")
         run = Run(; io, sample=delay > 0)
         println(io, "SevenLeagueBoots $(pkgversion(SevenLeagueBoots)) | $(revision())")
         println(io, "Julia $VERSION $(Sys.KERNEL) $(Sys.ARCH) | $(Sys.cpu_info()[1].model)")
         @printf(io, "Julia-visible memory %.1f GiB\n", Sys.total_memory()/2^30)
         println(io, "Julia threads=$threads BLAS threads=$(BLAS.get_num_threads()) $(BLAS.get_config())")
-        println(io, "mode=$(mode[3:end]) method=$method panel=$(method === :direct ? b : "unused")")
+        println(io, "mode=$(mode[3:end]) method=$method kernel=$kernel panel=$(method === :direct ? b : "unused")")
         source = mode == "--mix99" ? "PARFILE" : "defaults"
         println(io, sim ? "seed=332 w=0.2 rtol=1e-7 maxiter=300" :
                 "temperament $source w=$(RUN_PARAMETERS.polygenic_w) rtol=1e-8 maxiter=5000")
@@ -205,13 +215,15 @@ function profile_run(args)
         else
             println(io, "Native stack sampling off. Timings and allocations only.")
         end
-        fit = workload(run)
-        println(io, "\nrecords=$(length(fit.model.y)) unknowns=$(fit.model.dim)")
-        println(io, "converged=$(fit.converged) iterations=$(fit.iterations) relative_residual=$(fit.relative_residual)")
+        result = workload(run)
+        println(io, "\nrecords=$(length(result.model.y)) unknowns=$(result.model.dim)")
+        println(io, "converged=$(result.converged) iterations=$(result.iterations) relative_residual=$(result.relative_residual)")
         @printf(io, "Peak process RSS (includes warm-up and profiler) %.1f MiB\n", Sys.maxrss()/2^20)
         println(io, "Profile complete")
+        return result
     end
     println("Profile saved to $output")
+    isnothing(ebv_output) || write_ebvs(ebv_output, fit)
     return output
 end
 

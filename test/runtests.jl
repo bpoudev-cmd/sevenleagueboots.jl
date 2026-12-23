@@ -1,5 +1,7 @@
 using Test, SevenLeagueBoots, Random, LinearAlgebra, SparseArrays, Mmap
 
+include("byte_matvec.jl")
+
 # Independent tabular relationship recursion, only for tiny reference cases.
 function tabular(s,d)
     n = length(s)

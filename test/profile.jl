@@ -27,6 +27,11 @@ end
                 @test occursin("relative_residual=", report)
                 @test !occursin(SLBProfile.DEMO_DIR, report)
                 @test !occursin("nav_id", report)
+                ebv_path = "private.tsv"
+                second = SLBProfile.profile_run(["--demo", "--ebv", ebv_path])
+                @test length(readlines(ebv_path)) == 8
+                @test readline(ebv_path) == "nav_id\tEBV_temp1"
+                @test !occursin(ebv_path, read(second, String))
             end
         end
     end

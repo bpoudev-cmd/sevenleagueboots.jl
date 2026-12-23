@@ -8,6 +8,7 @@ export group_model, group_ids, group_effects, group_reference, animal_deviations
        precision_diagonal, AbstractPrecision
 
 include("markers.jl")
+include("byte_matvec.jl")
 include("pedigree.jl")
 include("gta.jl")
 include("groups.jl")

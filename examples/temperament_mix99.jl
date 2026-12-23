@@ -4,6 +4,7 @@
 # OPENBLAS_NUM_THREADS=1 julia --project=. --threads=8 examples/temperament_mix99.jl --demo
 #
 # Use --mix99 FILE.clim [OUTPUT_TSV] to read the weighted HOL model and SS.PARIN.
+# Set TEMPERAMENT_KERNEL=byte for the experimental solver with complete 0/1/2 calls.
 # For the demo or flat files, pass POLYGENIC_W VAR_NHY1 VAR_G VAR_RESIDUAL
 # before the optional OUTPUT_TSV.
 # The default is animal-equation GTABLUP. The CLI temporarily uses Julia's
@@ -395,6 +396,26 @@ function assemble_model(data, X, H, var_nhy1, var_G, var_residual, qp)
     Model(data.temp1, X, nhy1, G; residual_precision=data.w1 ./ var_residual)
 end
 
+function temperament_kernel()
+    kernel = Symbol(get(ENV, "TEMPERAMENT_KERNEL", "tiled"))
+    kernel in (:tiled, :byte) || error("Choose TEMPERAMENT_KERNEL=tiled or byte")
+    return kernel
+end
+
+function temperament_design(dosages, frequencies, kernel)
+    kernel === :tiled && return Markers(dosages; frequencies)
+    # Pass the original UInt8 matrix directly. Markers validates 0/1/2 in
+    # its existing parallel pass before the expensive factorization starts.
+    try
+        return SevenLeagueBoots.ByteDesign(dosages.calls; frequencies)
+    catch err
+        if err isa ArgumentError && 0x03 in dosages.calls
+            throw(ArgumentError("The byte kernel requires complete 0/1/2 calls. Use TEMPERAMENT_KERNEL=tiled for missing SNPs."))
+        end
+        rethrow()
+    end
+end
+
 function fit_temperament(;
     polygenic_w=RUN_PARAMETERS.polygenic_w, var_nhy1=RUN_PARAMETERS.var_nhy1,
     var_G=RUN_PARAMETERS.var_G, var_residual=RUN_PARAMETERS.var_residual, qp=:altered,
@@ -405,7 +426,7 @@ function fit_temperament(;
     snpfile=joinpath(data_dir, "genotypes.txt"),
     centerfile=joinpath(data_dir, "frequencies.txt"),
     snp_columns=SNP_COLUMNS, missing_snp_code=3, fixed_width=false, snp_rows=nothing,
-    panel=128, gtab_method=:direct, factor_threads=nothing,
+    panel=128, gtab_method=:direct, factor_threads=nothing, kernel=:tiled,
     rtol=1e-8, maxiter=5000, stage=run_stage, panel_observer=nothing,
     progress_io::IO=stderr,
 )
@@ -414,6 +435,8 @@ function fit_temperament(;
     0 < polygenic_w < 1 || error("The residual polygenic proportion must be between 0 and 1")
     gtab_method in (:direct,:augmented) || error("Choose gtab_method=:augmented or :direct")
 
+    kernel in (:tiled, :byte) || error("Choose kernel=:tiled or :byte")
+    report_progress(progress_io, "Genotype matrix-vector kernel = $kernel")
     report_progress(progress_io, "Julia threads = $(Threads.nthreads()), " *
                     "BLAS threads = $(BLAS.get_num_threads())")
     if gtab_method === :direct && Threads.nthreads() == 1
@@ -443,7 +466,7 @@ function fit_temperament(;
 
     report_progress(progress_io, "Centering and scaling the SNP design")
     started = time_ns()
-    Z = stage(:markers, Markers, dosages; frequencies)
+    Z = stage(:markers, temperament_design, dosages, frequencies, kernel)
     report_progress(progress_io, "Prepared the SNP design"; since=started)
     description = gtab_method === :direct ? "up to $panel SNPs per panel" : "augmented equations"
     report_progress(progress_io, "Building GTABLUP for $(size(Z, 1)) animals and $(size(Z, 2)) SNPs " *
@@ -503,15 +526,21 @@ function main(args)
     end
     gtab_method = Symbol(get(ENV,"TEMPERAMENT_GT_METHOD","direct"))
     factor_threads = Threads.nthreads()
+    kernel = temperament_kernel()
     if length(args) >= 4
         polygenic_w, var_nhy1, var_G, var_residual = parse.(Float64, args[1:4])
-        result = fit_temperament(; inputs..., polygenic_w, var_nhy1, var_G, var_residual, gtab_method, factor_threads)
+        result = fit_temperament(; inputs..., polygenic_w, var_nhy1, var_G, var_residual, gtab_method, factor_threads, kernel)
     else
-        result = fit_temperament(; inputs..., gtab_method, factor_threads)
+        result = fit_temperament(; inputs..., gtab_method, factor_threads, kernel)
     end
     default_output = demo ? "temperament_demo_ebv.tsv" : "temperament_ebv.tsv"
+    kernel === :byte && (default_output = "temperament_byte_ebv.tsv")
     output = length(args) in (1, 5) ? last(args) : default_output
-    fit = result.fit
+    write_ebvs(output, result.fit)
+end
+
+function write_ebvs(output, fit)
+    fit.converged || error("Refusing to export EBVs from an unconverged fit")
     report_progress(stderr, "Writing EBVs to $output")
     started = time_ns()
     open(output, "w") do io

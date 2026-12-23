@@ -30,7 +30,7 @@ TEMPERAMENT_DIR=/path/to/inputs OPENBLAS_NUM_THREADS=1 julia --threads=8 --proje
 ```
 
 **Attach just the printed `slb-profile-*.txt` file** from the working directory.
-The driver writes one report after warm-up and skips EBV export. It saves
+By default the driver writes one report after warm-up and skips EBV export. It saves
 each stage as it runs. A finished report ends with `Profile complete`.
 If the process stops, the partial file shows the last stage reached.
 Progress on the terminal can include local paths. The report excludes those messages, raw
@@ -81,6 +81,27 @@ OPENBLAS_NUM_THREADS=1 julia --threads=8 --project=. -e 'include("examples/tempe
   workload or shorten the sampling interval. If the report flags a full
   buffer, increase the interval. Use a fresh process for sampling because
   it resets Julia's global sample buffer at the start of each stage.
+
+## Benchmarking the experimental byte kernel
+
+Run from the repository root with complete synthetic calls. These benchmarks
+do not need production files. The first command times both directions of the
+genotype matrix-vector product. Its optional arguments specify animals,
+markers and an odd number of repetitions of at least three. The second runs
+a small synthetic direct solve with both kernels sharing one factor.
+
+```sh
+OPENBLAS_NUM_THREADS=1 julia --threads=8 --project=. benchmark/byte_matvec.jl 854410 46342 5
+OPENBLAS_NUM_THREADS=1 julia --threads=8 --project=. benchmark/byte_matvec.jl --solve
+```
+
+Both implementations share the same one-byte calls. The first command needs
+about 36.9 GiB for these calls alone. Omit the arguments for a smaller
+854,410 by 1,024 check. The benchmark alternates the order of timed calls
+after warm-up and prints medians. GB/s counts genotype bytes per second.
+The solve benchmark checks the fused solution against the original equations.
+It excludes factor construction. See the [HOL instructions](temperament.md#compare-the-experimental-byte-kernel-with-mix99)
+to time a real evaluation and export EBVs.
 
 ## Synthetic single-step benchmark (v0.1.0)
 

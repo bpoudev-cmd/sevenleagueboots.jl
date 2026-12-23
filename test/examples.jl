@@ -148,6 +148,22 @@ end
         spaced = fit_temperament(; inputs..., snp_columns=2:4, panel=2, progress_io=devnull).fit
         @test breeding_values(spaced, :G) ≈ breeding_values(fit, :G)
 
+        @test_throws r"requires complete" fit_temperament(; inputs..., snp_columns=2:4,
+                                                         kernel=:byte, progress_io=devnull)
+        # Compare exported total EBVs for a complete-call file in shuffled pedigree order.
+        write(inputs.snpfile, replace(read(inputs.snpfile, String), "120 0 3 0" => "120 0 1 0"))
+        ref = fit_temperament(; inputs..., snp_columns=2:4, panel=2, progress_io=devnull).fit
+        fused = fit_temperament(; inputs..., snp_columns=2:4, panel=2,
+                                kernel=:byte, progress_io=devnull).fit
+        @test fused.model.effects[2].precision.base.z isa SevenLeagueBoots.ByteDesign
+        output = joinpath(dir, "comparison.tsv")
+        write_ebvs(output, fused)
+        lines = readlines(output)
+        @test first(lines) == "nav_id\tEBV_temp1"
+        rows = split.(lines[2:end], '\t')
+        @test parse.(Int, first.(rows)) == level_ids(ref, :G)
+        @test parse.(Float64, last.(rows)) ≈ vec(breeding_values(ref, :G)) rtol=1e-7
+
         # The control file declares I10,1X,I2 fields, but HOL also exports
         # I10 followed by a single space and digit per marker (92,694 bytes).
         calls = repeat([0, 1, 2], cld(length(SNP_COLUMNS),3))[1:length(SNP_COLUMNS)]
