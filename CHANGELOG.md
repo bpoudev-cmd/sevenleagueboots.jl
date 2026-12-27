@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Estimate the effective number of chromosome segments from genotypes with `estimate_me(Z)` or `Me=:auto` in model-based variance estimation.
+- Estimate heritabilities and genetic and residual correlations by [predictivity](docs/variance_components.md) using reference-only fits or supplied predictions. Optionally estimate one independent group covariance.
+
 ## 0.5.1
 
 ### Direct ssGTABLUP

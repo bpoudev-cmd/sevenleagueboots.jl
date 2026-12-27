@@ -17,6 +17,16 @@ using Test
     end
 end
 
+@testset "Predictivity example" begin
+    example = Module()
+    Base.include(example, joinpath(@__DIR__, "..", "examples", "variance_components.jl"))
+    @test example.vc.admissible
+    @test example.vc.Me==fill(example.estimate_me(example.Z),2)
+    @test 1 <= first(example.vc.Me) < example.m
+    @test example.vc.genetic_correlation[1,2] ≈ -0.12/sqrt(0.4*0.3) atol=0.1
+    @test example.vc.residual_correlation[1,2] ≈ 0.2/sqrt(0.6*0.7) atol=0.1
+end
+
 module TemperamentExample
 using Test
 include(joinpath(@__DIR__, "..", "examples", "temperament_mix99.jl"))

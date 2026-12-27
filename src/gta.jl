@@ -12,6 +12,7 @@ nlevels_for(a::GTABLUP) = nanimals_for(a)
 nlevels_for(a::AugmentedGTABLUP) = nanimals_for(a)+size(a.z,2)
 marker_coefficients(a::AugmentedGTABLUP,x) = view(x,nanimals_for(a)+1:nlevels_for(a),:)
 index_for(a::GTABLUP) = index_for(a.base)
+estimate_me(a::GTABLUP;kwargs...) = estimate_me(a.z;kwargs...)
 
 # Keep the decoded tile, the corresponding rows of the weighted panel and
 # the partial product close to each worker. Write each result tile once.

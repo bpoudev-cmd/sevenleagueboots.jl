@@ -32,12 +32,13 @@ The diagram follows a direct single-step fit. A pedigree-only effect can use `Pe
 | File | Responsibilities | Main entry points |
 |---|---|---|
 | [identifiers.jl](src/identifiers.jl) | Resolve external IDs, missing levels and input order | `map_rows`, `level_ids` |
-| [markers.jl](src/markers.jl) | Read packed SNPs, impute, center, scale and multiply tiles | `Markers`, `plink`, `marker_pca`, `zmul!` |
+| [markers.jl](src/markers.jl) | Read packed SNPs, impute, center, scale and multiply tiles | `Markers`, `plink`, `marker_pca`, `estimate_me`, `zmul!` |
 | [pedigree.jl](src/pedigree.jl) | Traverse ancestors, compute inbreeding and apply pedigree precision | `Pedigree`, `marginal`, `precision_mul!` |
 | [gta.jl](src/gta.jl) | Construct the marker factor and apply genomic corrections | `GTABLUP`, `factor_markers`, `genomic_update!` |
 | [groups.jl](src/groups.jl) | Propagate group contributions and apply Quaas–Pollak (QP) priors | `QP`, `precision_mul!` |
 | [model.jl](src/model.jl) | Map effects onto records and implement equation products | `Effect`, `MarkerEffect`, `Model`, `equations`, `rhs` |
 | [solver.jl](src/solver.jl) | Precondition, iterate, verify convergence and expose fitted effects | `solve`, `breeding_values`, `marker_effects`, `group_effects` |
+| [variance_components.jl](src/variance_components.jl) | Fit reference cohorts and estimate [validation covariances](docs/variance_components.md) | `variance_components` |
 
 File formats specific to an evaluation belong in the [example driver](examples/temperament_mix99.jl). The numerical core accepts Julia arrays and operators.
 

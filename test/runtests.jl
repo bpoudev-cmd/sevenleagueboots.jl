@@ -277,3 +277,5 @@ end
 include("identifiers.jl")
 include("groups.jl")
 include("random_groups.jl")
+include("estimate_me.jl")
+include("variance_components.jl")

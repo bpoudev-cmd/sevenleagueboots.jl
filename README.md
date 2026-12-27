@@ -4,7 +4,7 @@
 
 [Quick start](#quick-start) · [Examples](#examples) · [Architecture](ARCHITECTURE.md) · [Equations](docs/method.md) · [Scaling](docs/scaling.md)
 
-SevenLeagueBoots estimates breeding values for genotyped and ungenotyped animals in the same pedigree. Supply phenotypes, a fixed-effect design, pedigree and marker data, and known covariance components. The solver returns fitted effects, breeding values, marker effects and convergence diagnostics.
+SevenLeagueBoots estimates breeding values for genotyped and ungenotyped animals in the same pedigree. Supply phenotypes, a fixed-effect design, pedigree and marker data, and starting covariance components. The solver returns fitted effects, breeding values, marker effects and convergence diagnostics.
 
 The default **component-wise ssGTABLUP** implementation keeps animal breeding values in the mixed-model equations. It uses the Woodbury identity to factor a marker-by-marker matrix once, then applies the single-step precision during preconditioned conjugate gradient (PCG) iterations. The dense factor therefore scales with the number of markers. See [how the direct and augmented methods differ](ARCHITECTURE.md#two-ways-to-apply-the-genomic-prior).
 
@@ -52,6 +52,7 @@ To use the package in another Julia project, activate that project and run `usin
 | Match unordered pedigree, genotype and record IDs | [identifiers.jl](examples/identifiers.jl) |
 | Compare altered and full Quaas–Pollak transformations | [groups.jl](examples/groups.jl) |
 | Fit correlated traits, regression slopes and maternal effects | [multitrait.jl](examples/multitrait.jl) |
+| [Estimate Me from genotypes and correlations by predictivity](docs/variance_components.md) | [variance_components.jl](examples/variance_components.jl) |
 | Fit genomic models without a pedigree | [genomic.jl](examples/genomic.jl) |
 
 Run the complete file-based example on the [synthetic data](examples/temperament). It writes seven EBVs to `temperament_demo_ebv.tsv` and logs panel timings and PCG iterations.
@@ -67,7 +68,7 @@ OPENBLAS_NUM_THREADS=1 julia --threads=4 --project=. examples/temperament_mix99.
 - **Profiling.** Run `OPENBLAS_NUM_THREADS=1 julia --threads=4 --project=. benchmark/profile.jl` for one shareable `slb-profile-*.txt` report. [Profile a larger fit or local temperament data](docs/scaling.md#profiling-a-fit).
 - **Experimental byte kernel.** [Benchmark Float64 genotype products](docs/scaling.md#benchmarking-the-experimental-byte-kernel) or [run a complete-call HOL fit and export EBVs](docs/temperament.md#compare-the-experimental-byte-kernel-with-mix99).
 - **Throughput.** Run [direct_panel.jl](benchmark/direct_panel.jl) to measure marker products or [scale.jl](benchmark/scale.jl) to time a complete synthetic setup and solve. The [scaling guide](docs/scaling.md) specifies input sizes and timing boundaries.
-- **Validation.** Check convergence and compare predictions on held-out data. The package assumes known variance components and does not estimate reliability.
+- **Validation.** Check convergence and compare predictions on held-out data. Use [variance_components](docs/variance_components.md) to estimate covariances from a validation cohort. The solver takes supplied components and does not estimate individual reliability.
 
 ## Development
 

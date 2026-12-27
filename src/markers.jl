@@ -208,3 +208,51 @@ function marker_pca(z::AbstractMatrix, rank::Int; oversample::Int=12, power::Int
     end
     return (;scores,loadings,eigenvalues=vals,explained=clamp(sum(vals)/total,0.0,1.0))
 end
+
+"""
+    estimate_me(z; threshold=0.98, blocksize=...)
+    estimate_me(H::GTABLUP; kwargs...)
+
+Estimate the number of independent chromosome segments as the smallest
+number of leading eigenvalues explaining at least `threshold` of the trace
+of Z*Z'. Supply a centered, scaled marker design like `Markers(dosages)`
+or `plink(...)`. For GTABLUP only its original marker design is used.
+
+The exact calculation stores a dense square matrix of order min(size(z)...).
+The longer dimension is decoded in blocks of at most `blocksize`. For large
+panels, pass a representative sample of animals or reuse a previous estimate.
+"""
+function estimate_me(z::AbstractMatrix{<:Real}; threshold::Real=0.98,
+                     blocksize::Int=clamp(2^23 ÷ max(1,min(size(z)...)),1,4096))
+    Base.require_one_based_indexing(z)
+    n,m = size(z)
+    0 < threshold <= 1 || throw(ArgumentError("threshold must be in (0, 1]"))
+    min(n,m,blocksize)>0 || throw(ArgumentError("positive marker dimensions and blocksize required"))
+
+    # ZZ' and Z'Z share their nonzero spectrum. Stream the longer axis so
+    # compact and memory-mapped designs never need a full Float64 copy.
+    d = min(n,m)
+    gram = zeros(d,d)
+    width = min(blocksize,max(n,m))
+    panel = n>=m ? Matrix{Float64}(undef,width,m) : Matrix{Float64}(undef,n,width)
+    for start in 1:blocksize:max(n,m)
+        range = start:min(start+blocksize-1,max(n,m))
+        rows,cols = n>=m ? (range,1:m) : (1:n,range)
+        block = view(panel,1:length(rows),1:length(cols))
+        decode!(block,z,rows,cols)
+        BLAS.syrk!('U',n>=m ? 'T' : 'N',1.0,block,1.0,gram)
+    end
+    all(isfinite,gram) || throw(ArgumentError("nonfinite genomic relationship matrix"))
+    values = eigvals!(Symmetric(gram,:U))
+    # Roundoff may put null eigenvalues just below zero.
+    values .= max.(values,0.0)
+    total = sum(values)
+    isfinite(total) && total>0 || throw(ArgumentError("zero or invalid marker variation"))
+    target = threshold*total
+    explained = 0.0
+    for (k,v) in enumerate(Iterators.reverse(values))
+        explained += v
+        explained >= target - 8eps(total) && return k
+    end
+    d
+end
