@@ -34,8 +34,11 @@ end
             clim, path = driver.demo_inputs(dir)
             lines = readlines(path)
             fields = split(lines[1])
-            fields[2] = "-999999"
+            fields[3] = "-999999" # An extra missing reference observation for trait 2.
             lines[1] = join(fields, ' ')
+            fields = split(lines[2401])
+            fields[4:16] .= "NA" # The first validation animal now has only trait 2.
+            lines[2401] = join(fields, ' ')
             write(path, join(reverse(lines), '\n'))
             validation = joinpath(dir, "validation.txt")
             write(validation, join(12401:13000, '\n'))
@@ -45,7 +48,11 @@ end
                                      "--me-sample", "500"])
             @test BLAS.get_num_threads() == threads
             @test vc.n == 600
-            @test vc.N == [2399; fill(2400, 14)]
+            @test vc.N == [2240; 2239; fill(2240, 13)]
+            @test diag(vc.n_validation) == [560; 560; fill(559, 13)]
+            @test vc.n_validation[1,2] == 520
+            @test vc.n_validation[2,3] == 519
+            @test issymmetric(vc.n_validation)
             @test all(==(vc.Me[1]), vc.Me) && 1 <= vc.Me[1] <= 64
             @test vc.genetic_covariance + vc.residual_covariance ≈ vc.phenotypic_covariance
             @test all(d -> d.relative_residual <= 1e-8, vc.diagnostics)
@@ -53,15 +60,75 @@ end
             @test length(rows) == 226
             @test all(row -> length(row) == 15, rows)
             @test rows[3][1:2] == ["1", "2"]
+            @test rows[2][4] == "560"
+            @test rows[3][4] == rows[17][4] == "520"
             @test parse(Float64, rows[3][10]) == vc.genetic_correlation[1,2]
             @test parse(Float64, rows[3][11]) == vc.residual_correlation[1,2]
             @test parse(Float64, last(rows)[12]) == vc.genetic_covariance[15,15]
             ids, traits = driver.read_traits(path)
             random_ids = driver.validation_ids(ids, traits, ids, nothing, devnull)
-            @test 10001 ∉ random_ids
+            @test length(random_ids) == 600 # No animal has all 15 traits.
             @test random_ids == driver.validation_ids(reverse(ids), reverse.(traits), ids, nothing, devnull)
             write(validation, "10001\n10002\n10003\n")
-            @test_throws r"all 15 phenotypes" driver.validation_ids(ids, traits, ids, validation, devnull)
+            @test driver.validation_ids(ids, traits, ids, validation, devnull) == [10001,10002,10003]
+            write(validation, "10001\n10002\n99999\n")
+            @test_throws r"Unknown validation ID" driver.validation_ids(ids, traits, ids, validation, devnull)
+
+            # Independent two-trait fits. Exclude every non-overlapping candidate
+            # entirely so its observed trait cannot leak into the reference.
+            typed, dosage = driver.read_snps(joinpath(dir, "snp.txt"), 2:65; progress_io=devnull)
+            Z = driver.Markers(dosage; frequencies=fill(0.5, 64))
+            ped = driver.read_pedigree(joinpath(dir, "ped.txt"), joinpath(dir, "inbr.txt"); progress_io=devnull)
+            H = driver.GTABLUP(Z; pedigree=ped, genotyped=typed, w=0.30)
+            overlap = (ids .>= 12401) .& isfinite.(traits[1]) .& isfinite.(traits[2])
+            models = map(traits[1:2]) do y
+                keep = ((ids .< 12401) .& isfinite.(y)) .| overlap
+                animal = driver.Effect(:G, H, ids[keep]; covariance=0.30)
+                driver.Model(y[keep], ones(count(keep),1), animal; residual_precision=1/0.70)
+            end
+            expected = driver.variance_components(models...; validation=ids[overlap],
+                                                   genetic=:G, Me=vc.Me[1])
+            @test vc.genetic_correlation[1,2] ≈ expected.genetic_correlation[1,2]
+            @test vc.residual_correlation[1,2] ≈ expected.residual_correlation[1,2]
+            @test vc.predictivity[2,1] ≈ expected.predictivity[2,1]
+            @test vc.pair_heritability[1,2] ≈ expected.heritability[1]
+            @test vc.pair_accuracy[2,1] ≈ expected.accuracy[2]
         end
     end
+end
+
+@testset "Pairwise deletion and sparse overlaps" begin
+    driver = VarianceComponentsMix99
+    # Positive within-trait predictivities, orthogonal across traits.
+    x = repeat([1.,-1,1,-1], 3)
+    y = repeat([1.,1,-1,-1], 3)
+    noise = x .* y
+    Y = [x y]
+    U = [x.+noise y.+noise]
+    expected = driver.variance_components(Y,U;N=100,Me=10)
+    complete = driver.pairwise_estimates(Y,U,[100,100],10)
+    @test complete.n_validation == fill(12,2,2)
+    @test complete.genetic_covariance ≈ expected.genetic_covariance
+    @test complete.residual_covariance ≈ expected.residual_covariance
+    @test complete.heritability ≈ expected.heritability
+    @test complete.admissible == expected.admissible
+
+    Y = [x y x zeros(12) fill(NaN,12)]
+    U = [U U[:,1] U[:,2] U[:,1]]
+    Y[9:12,1] .= NaN
+    Y[1:8,3] .= NaN
+    Y[7:12,2] .= NaN
+    small = driver.pairwise_estimates(Y,U,fill(100,5),10; progress_io=devnull)
+    @test small.n_validation[1,3] == 0
+    @test isnan(small.genetic_correlation[1,3])
+    @test isnan(small.residual_correlation[3,1])
+    @test small.n_validation[1,2] == 6
+    @test isfinite(small.genetic_correlation[1,2])
+    @test small.n_validation[5,5] == 0
+    @test isnan(small.heritability[4]) && isnan(small.heritability[5])
+    @test !small.admissible
+    Y[7:8,3] = x[7:8]
+    two = driver.pairwise_estimates(Y,U,fill(100,5),10; progress_io=devnull)
+    @test two.n_validation[1,3] == 2
+    @test isnan(two.residual_covariance[1,3])
 end

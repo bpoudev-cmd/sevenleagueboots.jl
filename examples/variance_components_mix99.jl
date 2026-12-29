@@ -46,26 +46,23 @@ function relationship_files(clim)
 end
 
 function validation_ids(ids, traits, genotyped, path, progress_io)
-    complete = trues(length(ids))
+    observed = falses(length(ids))
     for y in traits
-        complete .&= isfinite.(y)
+        observed .|= isfinite.(y)
     end
     if isnothing(path)
         # Sorting first makes the split invariant to the file's row order.
-        eligible = sort!(intersect(ids[complete], genotyped))
-        length(eligible) >= 4 || error("Need at least four completely observed genotyped animals")
+        eligible = sort!(intersect(ids[observed], genotyped))
+        length(eligible) >= 4 || error("Need at least four genotyped animals with at least one phenotype")
         shuffle!(Xoshiro(42), eligible)
         validation = eligible[1:max(3, length(eligible) ÷ 5)]
         report_progress(progress_io, "Random holdout (seed 42). Use --validation for a time slice.")
     else
         validation = [parse(Int64, strip(line)) for line in eachline(path) if !isempty(strip(line))]
         allunique(validation) && length(validation) >= 3 || error("Expected at least three unique validation IDs in $path")
-        issubset(validation, ids[complete]) || error("Every validation ID must have all 15 phenotypes")
-    end
-    reference = setdiff!(Set(genotyped), validation)
-    for (j, y) in pairs(traits)
-        any(i -> isfinite(y[i]) && ids[i] in reference, eachindex(ids)) ||
-            error("No genotyped reference animals with records for trait $j")
+        issubset(validation, ids) || error("Unknown validation ID in $path")
+        intersect!(validation, ids[observed])
+        length(validation) >= 3 || error("Need at least three validation animals with a phenotype")
     end
     report_progress(progress_io, "Holding out $(length(validation)) animals for all 15 traits")
     return validation
@@ -109,19 +106,83 @@ function fit_traits(clim, phenotypes; validation_file=nothing, Me=nothing, me_sa
     report_progress(progress_io, "Using Me=$Me")
     H = temperament_operator(Z, ped, genotyped; gtab_method=method,
                              factor_threads=Threads.nthreads(), progress_io)
-    models = map(traits) do y
-        observed = findall(isfinite, y)
-        animal = Effect(:G, H, ids[observed]; covariance=starting_h2)
-        Model(y[observed], ones(length(observed),1), animal; residual_precision=1/(1-starting_h2))
+    # Split once by animal. Exclude every held-out ID from every reference
+    # fit, even when that animal contributes to only a subset of pairs.
+    by_id = Dict(id => row for (row, id) in enumerate(ids))
+    held = [by_id[id] for id in validation]
+    reference = trues(length(ids))
+    reference[held] .= false
+    typed = in.(ids, Ref(Set(genotyped)))
+    Y = stack(y[held] for y in traits)
+    U = fill(NaN, size(Y))
+    N = zeros(Int, NTRAITS)
+    diagnostics = map(eachindex(traits)) do j
+        y = traits[j]
+        rows = findall(reference .& isfinite.(y))
+        N[j] = count(i -> typed[i], rows)
+        if N[j] == 0 || count(isfinite, view(Y,:,j)) < 3
+            report_progress(progress_io, "Skipping trait $j with insufficient reference or validation data")
+            return nothing
+        end
+        report_progress(progress_io, "Fitting reference trait $j/$NTRAITS")
+        animal = Effect(:G, H, ids[rows]; covariance=starting_h2)
+        model = Model(y[rows], ones(length(rows),1), animal; residual_precision=1/(1-starting_h2))
+        fit = solve(model; maxiter=5000)
+        fit.converged || error("Reference solve failed for trait $j after $(fit.iterations) iterations")
+        Y[:,j] .-= only(fixed_effects(fit))
+        U[:,j] .= vec(breeding_values(fit, :G; ids=validation))
+        (; iterations=fit.iterations, relative_residual=fit.relative_residual)
     end
-    trait = 0
-    function progress(iteration, residual, _)
-        if iteration == 1
-            trait += 1
-            report_progress(progress_io, "Fitting reference trait $trait/$NTRAITS")
+    vc = pairwise_estimates(Y, U, N, Me; progress_io)
+    return (; vc..., diagnostics)
+end
+
+# Recompute the means, within-trait predictivities and variance scales on
+# exactly the same animals as each cross-trait moment. Fit each pair once.
+function pairwise_estimates(Y, U, N, Me; progress_io=stderr)
+    n, t = size(Y)
+    n_validation = zeros(Int, t, t)
+    h2 = fill(NaN, t, t)
+    accuracy = fill(NaN, t, t)
+    names = (:predictivity, :directional_correlation, :genetic_correlation,
+             :residual_correlation, :genetic_covariance, :residual_covariance,
+             :phenotypic_covariance)
+    matrices = NamedTuple{names}(map(_ -> fill(NaN, t, t), names))
+    admissible = true
+    for i in 1:t, j in i:t
+        rows = findall(r -> isfinite(Y[r,i]) && isfinite(Y[r,j]), axes(Y,1))
+        n_validation[i,j] = n_validation[j,i] = length(rows)
+        if length(rows) < 3 || N[i] == 0 || N[j] == 0
+            admissible = false
+            continue
+        end
+        cols = i == j ? [i] : [i,j]
+        pair = try
+            variance_components(view(Y,rows,cols), view(U,rows,cols); N=N[cols], Me)
+        catch err
+            # Constant records or nonpositive predictivity can occur on a
+            # small overlap even when both traits are estimable separately.
+            err isa ArgumentError || rethrow()
+            report_progress(progress_io, "Skipping traits ($i,$j) with $(length(rows)) records: $(err.msg)")
+            admissible = false
+            continue
+        end
+        admissible &= pair.admissible
+        h2[i,j], h2[j,i] = first(pair.heritability), last(pair.heritability)
+        accuracy[i,j], accuracy[j,i] = first(pair.accuracy), last(pair.accuracy)
+        for name in names
+            dest = matrices[name]
+            src = pair[name]
+            dest[i,j], dest[j,i] = src[1,end], src[end,1]
         end
     end
-    return variance_components(models...; validation, genetic=:G, Me, maxiter=5000, callback=progress)
+    # Pairwise deletion can yield indefinite matrices even for valid pairs.
+    components = (matrices.genetic_covariance, matrices.residual_covariance,
+                  matrices.genetic_correlation, matrices.residual_correlation)
+    admissible = admissible && all(matrix -> isposdef(Symmetric(matrix)), components)
+    return (; n, n_validation, N, Me=fill(Float64(Me),t), heritability=diag(h2),
+            accuracy=diag(accuracy), pair_heritability=h2, pair_accuracy=accuracy,
+            matrices..., admissible)
 end
 
 function write_results(path, vc)
@@ -131,7 +192,8 @@ function write_results(path, vc)
                   "genetic_covariance", "residual_covariance", "phenotypic_covariance", "admissible")
         println(io, join(header, '\t'))
         for i in 1:NTRAITS, j in 1:NTRAITS
-            row = (i, j, Int(vc.N[i]), vc.n, vc.Me[i], vc.heritability[i], vc.accuracy[i],
+            row = (i, j, vc.N[i], vc.n_validation[i,j], vc.Me[i],
+                   vc.pair_heritability[i,j], vc.pair_accuracy[i,j],
                    vc.predictivity[i,j], vc.directional_correlation[i,j],
                    vc.genetic_correlation[i,j], vc.residual_correlation[i,j],
                    vc.genetic_covariance[i,j], vc.residual_covariance[i,j],
@@ -162,6 +224,8 @@ function demo_inputs(dir)
     phenotypes = joinpath(dir, "traits.txt")
     open(phenotypes, "w") do io
         for i in 1:n
+            # A different missing trait on each row leaves no complete animals.
+            Y[i,mod1(i,NTRAITS)] = NaN
             println(io, ids[i], ' ', join(Y[i,:], ' '), repeat(" ignored", NTRAITS))
         end
     end

@@ -21,8 +21,9 @@ OPENBLAS_NUM_THREADS=1 julia --threads=8 --project=. examples/variance_component
 ```
 
 The demo generates temporary files for 3,000 genotyped animals and 64 markers.
-It fits 15 traits with a common holdout of 600 animals. It writes one header
-and 225 ordered trait pairs to `demo.tsv`.
+Each animal has 14 of the 15 traits recorded. The demo holds out 600 animals,
+then estimates each trait pair on its own overlap. It writes one header and
+225 ordered trait pairs to `demo.tsv`.
 
 ### Input files
 
@@ -51,12 +52,20 @@ For example, the following row has 15 observed phenotypes and 15 unused fields.
 
 The reader treats `-999999`, `NA` and `NaN` as missing. Zero is observed.
 A missing reference phenotype excludes that record only for that trait.
-All validation animals need all 15 phenotypes. For a time slice, put one
-animal ID per line in `validation_ids.txt` without a header and include
-only the intended reference and validation cohorts in `traits.txt`.
-Omit `--validation validation_ids.txt` for a random holdout of 20% of
-fully observed genotyped animals (seed 42, minimum three). This random
+Validation animals need at least one recorded phenotype. For a time slice,
+put one animal ID per line in `validation_ids.txt` without a header and include
+only the intended reference and validation cohorts in `traits.txt`. IDs absent
+from the phenotype file cause an error. Rows missing all phenotypes are ignored.
+Omit `--validation validation_ids.txt` for a random holdout of 20% of genotyped
+animals with at least one phenotype (seed 42, minimum three). This random
 split measures within-population predictivity and cannot establish a time trend.
+
+The driver excludes the entire holdout from every reference fit and predicts
+each trait once. It passes the matching records for each pair to the
+[array estimator](#from-existing-predictions), using the same animals for
+both directions. For example, an animal recorded only for traits 1 and 3
+contributes to their individual estimates and their correlation. No phenotype
+is imputed.
 
 ### Model and output
 
@@ -71,12 +80,25 @@ animals, or `--me 15000` to reuse an estimate. These numbers are illustrative.
 before running on a full HOL panel.
 
 In the output TSV, `trait_i` identifies the observed trait and `trait_j`
-identifies the EBV used to predict it. `N_i`, `h2_i` and `accuracy_i` describe
-trait i. Rows with equal indices contain the estimated variances in the
-covariance columns. Off-diagonal rows contain both `directional_rg` and
-the symmetric `genetic_correlation` averaged across directions, alongside
-`residual_correlation`. Check `admissible` before using the matrices in a fit.
-The estimator stops if a trait has constant data or nonpositive predictivity.
+identifies the EBV used to predict it. `N_i` counts genotyped reference animals
+with trait i. **`n_validation` is the number of validation animals observed
+for both traits on that row.** The driver recomputes `h2_i`, `accuracy_i`,
+predictivity and covariance scales on that overlap. They can differ across
+rows for the same trait. Use the diagonal rows for single-trait estimates
+based on all available validation records for that trait. The diagonal
+covariance entries are variances. Off-diagonal rows give `directional_rg`,
+the symmetric `genetic_correlation` averaged across directions and
+`residual_correlation`.
+
+A pair with fewer than three shared observations, no genotyped reference
+records for either trait, constant data or nonpositive within-trait predictivity
+keeps its count and reports `NaN` estimates. Other pairs are still evaluated.
+Check the global `admissible` flag before fitting. It is false if estimates
+are missing or a genetic or residual covariance or correlation matrix fails
+the positive-definiteness check. Combining estimates
+from different subsets can produce an indefinite matrix even when every
+pair is individually valid. If recording depends on the phenotype, the
+overlap may also be unrepresentative.
 
 ## From models
 
