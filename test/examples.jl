@@ -243,4 +243,5 @@ end
 
 end # module
 
+include("variance_components_mix99.jl")
 include("profile.jl")

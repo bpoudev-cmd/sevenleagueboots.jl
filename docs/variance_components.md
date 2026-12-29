@@ -6,6 +6,78 @@ for heritabilities, average accuracies and directional genetic correlations.
 The residual decomposition and optional independent group estimate are extensions.
 These estimates describe the validation cohort and can change over time.
 
+## Run 15 traits from a temperament control file
+
+[variance_components_mix99.jl](../examples/variance_components_mix99.jl) reads the
+[temperament .clim](../examples/temperament/temperament.clim) and a separate
+headerless phenotype file. From the repository root, try the self-contained
+demo or substitute your own paths.
+
+```sh
+OPENBLAS_NUM_THREADS=1 julia --threads=4 --project=. examples/variance_components_mix99.jl --demo demo.tsv
+
+OPENBLAS_NUM_THREADS=1 julia --threads=8 --project=. examples/variance_components_mix99.jl \
+    --mix99 /path/to/temperament.clim traits.txt estimates.tsv --validation validation_ids.txt
+```
+
+The demo generates temporary files for 3,000 genotyped animals and 64 markers.
+It fits 15 traits with a common holdout of 600 animals. It writes one header
+and 225 ordered trait pairs to `demo.tsv`.
+
+### Input files
+
+The driver resolves `PEDFILE`, `INBRFILE`, `SNPFILE` and `CENTERFILE` relative
+to the control file. It reads `FIRST` and `LAST` from `SNPMATRIX` and uses the
+[temperament readers](temperament.md#run-the-hol-model) for pedigree, inbreeding,
+allele frequencies and fixed-width or whitespace-delimited genotypes.
+The original temperament `DATAFILE`, `PARFILE`, binary inverse and model
+statements are unused. The same `TEMPERAMENT_SNP_ROWS`, `TEMPERAMENT_GT_METHOD`
+and `TEMPERAMENT_KERNEL` settings apply.
+
+Supply one space-separated row per animal in `traits.txt`, with exactly
+31 fields and no header. Multiple spaces are fine. IDs can appear in any order.
+
+| Columns | Contents |
+|---|---|
+| 1 | Unique positive integer animal ID in the pedigree |
+| 2–16 | Numeric phenotypes for traits 1–15, in order |
+| 17–31 | Ignored fields, which may contain text |
+
+For example, the following row has 15 observed phenotypes and 15 unused fields.
+
+```text
+10001 1.2 0.4 2.3 1.7 3.1 0.2 1.6 0.8 2.1 3.2 1.9 2.5 0.3 1.1 0.7 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
+```
+
+The reader treats `-999999`, `NA` and `NaN` as missing. Zero is observed.
+A missing reference phenotype excludes that record only for that trait.
+All validation animals need all 15 phenotypes. For a time slice, put one
+animal ID per line in `validation_ids.txt` without a header and include
+only the intended reference and validation cohorts in `traits.txt`.
+Omit `--validation validation_ids.txt` for a random holdout of 20% of
+fully observed genotyped animals (seed 42, minimum three). This random
+split measures within-population predictivity and cannot establish a time trend.
+
+### Model and output
+
+Each trait uses an intercept, a single-step animal effect with the temperament
+blend of 0.30 and equal record weights. The initial heritability is 0.30.
+Use preadjusted phenotypes if other fixed or environmental effects matter.
+The driver estimates Me once at 98% from all supplied genotype rows before
+building the shared genomic operator. For a large panel, append
+`--me-sample 20000` to estimate Me from a reproducible sample of 20,000
+animals, or `--me 15000` to reuse an estimate. These numbers are illustrative.
+[Check memory and sampling considerations](#estimating-me-from-genotypes)
+before running on a full HOL panel.
+
+In the output TSV, `trait_i` identifies the observed trait and `trait_j`
+identifies the EBV used to predict it. `N_i`, `h2_i` and `accuracy_i` describe
+trait i. Rows with equal indices contain the estimated variances in the
+covariance columns. Off-diagonal rows contain both `directional_rg` and
+the symmetric `genetic_correlation` averaged across directions, alongside
+`residual_correlation`. Check `admissible` before using the matrices in a fit.
+The estimator stops if a trait has constant data or nonpositive predictivity.
+
 ## From models
 
 Run [the simulated example](../examples/variance_components.jl) with

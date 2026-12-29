@@ -53,6 +53,7 @@ To use the package in another Julia project, activate that project and run `usin
 | Compare altered and full Quaas–Pollak transformations | [groups.jl](examples/groups.jl) |
 | Fit correlated traits, regression slopes and maternal effects | [multitrait.jl](examples/multitrait.jl) |
 | [Estimate Me from genotypes and correlations by predictivity](docs/variance_components.md) | [variance_components.jl](examples/variance_components.jl) |
+| [Estimate 15 traits with a temperament .clim and a headerless file](docs/variance_components.md#run-15-traits-from-a-temperament-control-file) | [variance_components_mix99.jl](examples/variance_components_mix99.jl) |
 | Fit genomic models without a pedigree | [genomic.jl](examples/genomic.jl) |
 
 Run the complete file-based example on the [synthetic data](examples/temperament). It writes seven EBVs to `temperament_demo_ebv.tsv` and logs panel timings and PCG iterations.

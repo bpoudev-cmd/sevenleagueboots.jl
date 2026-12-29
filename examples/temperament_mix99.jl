@@ -416,6 +416,33 @@ function temperament_design(dosages, frequencies, kernel)
     end
 end
 
+# Shared by the weighted evaluation and the 15-trait variance example.
+function temperament_operator(Z, ped, genotyped; polygenic_w=RUN_PARAMETERS.polygenic_w,
+                              panel=128, gtab_method=:direct, factor_threads=nothing,
+                              stage=run_stage, panel_observer=nothing, progress_io=stderr)
+    description = gtab_method === :direct ? "up to $panel SNPs per panel" : "augmented equations"
+    report_progress(progress_io, "Building GTABLUP for $(size(Z, 1)) animals and $(size(Z, 2)) SNPs " *
+                    "using $description")
+    started = time_ns()
+    prev_blas = BLAS.get_num_threads()
+    chol_start = Ref(UInt64(0))
+    panel_callback = gtab_method === :direct ?
+        marker_panel_logger(progress_io, size(Z)..., factor_threads, chol_start, panel_observer) : nothing
+    H = try
+        stage(:setup, GTABLUP, Z; pedigree=ped, genotyped, w=polygenic_w, panel, panel_callback,
+                method=gtab_method)
+    finally
+        if !isnothing(factor_threads) && BLAS.get_num_threads() != prev_blas
+            BLAS.set_num_threads(prev_blas)
+        end
+    end
+    if gtab_method === :direct
+        report_progress(progress_io, "Finished GTABLUP Cholesky"; since=chol_start[])
+    end
+    report_progress(progress_io, "Built the GTABLUP relationship operator"; since=started)
+    return H
+end
+
 function fit_temperament(;
     polygenic_w=RUN_PARAMETERS.polygenic_w, var_nhy1=RUN_PARAMETERS.var_nhy1,
     var_G=RUN_PARAMETERS.var_G, var_residual=RUN_PARAMETERS.var_residual, qp=:altered,
@@ -468,26 +495,8 @@ function fit_temperament(;
     started = time_ns()
     Z = stage(:markers, temperament_design, dosages, frequencies, kernel)
     report_progress(progress_io, "Prepared the SNP design"; since=started)
-    description = gtab_method === :direct ? "up to $panel SNPs per panel" : "augmented equations"
-    report_progress(progress_io, "Building GTABLUP for $(size(Z, 1)) animals and $(size(Z, 2)) SNPs " *
-                    "using $description")
-    started = time_ns()
-    prev_blas = BLAS.get_num_threads()
-    chol_start = Ref(UInt64(0))
-    panel_callback = gtab_method === :direct ?
-        marker_panel_logger(progress_io, size(Z)..., factor_threads, chol_start, panel_observer) : nothing
-    H = try
-        stage(:setup, GTABLUP, Z; pedigree=ped, genotyped, w=polygenic_w, panel, panel_callback,
-                method=gtab_method)
-    finally
-        if !isnothing(factor_threads) && BLAS.get_num_threads() != prev_blas
-            BLAS.set_num_threads(prev_blas)
-        end
-    end
-    if gtab_method === :direct
-        report_progress(progress_io, "Finished GTABLUP Cholesky"; since=chol_start[])
-    end
-    report_progress(progress_io, "Built the GTABLUP relationship operator"; since=started)
+    H = temperament_operator(Z, ped, genotyped; polygenic_w, panel, gtab_method,
+                             factor_threads, stage, panel_observer, progress_io)
 
     report_progress(progress_io, "Assembling the weighted mixed model")
     started = time_ns()
