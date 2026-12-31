@@ -62,8 +62,36 @@ function component_correlation(C)
     R
 end
 
+# A single set of validation weights for all moments in a trait pair.
+# For normalized weights a, subtracting the weighted mean gives each
+# independent animal leverage a[k]*(1-a[k]) in the expected cross-product.
+function erc_moments!(Y,U,erc)
+    n,t = size(Y)
+    t <= 2 || throw(ArgumentError("supply one trait or one trait pair with ERCs"))
+    erc isa AbstractVecOrMat{<:Real} && size(erc,1)==n && size(erc,2)==t ||
+        throw(DimensionMismatch("expected one ERC per validation phenotype"))
+    W = Matrix{Float64}(reshape(erc,n,t))
+    all(w -> isfinite(w) && w>0,W) || throw(ArgumentError("ERCs must be finite and positive"))
+    # Geometric mean of the two ERCs, or the ERC itself for a single trait.
+    W .= sqrt.(W)
+    a = W[:,1] .* W[:,end]
+    a ./= sum(a)
+    leverage = a .* (1 .- a)
+    df = sum(leverage)
+    isfinite(df) && df>0 || throw(ArgumentError("degenerate ERC weights"))
+    root = sqrt.(a)
+    for A in (Y,U), col in eachcol(A)
+        col .-= first(col)
+        mu = dot(col,a)
+        @. col = (col-mu)*root
+    end
+    # P = G + multiplier .* R, where R is the covariance at unit ERC.
+    W .= sqrt.(leverage ./ df) ./ W
+    (;df, residual_multiplier=W'W, effective_n=inv(sum(abs2,a)))
+end
+
 """
-    variance_components(adjusted, ebv; N, Me, direction=:mean, groups=nothing)
+    variance_components(adjusted, ebv; N, Me, direction=:mean, groups=nothing, erc=nothing)
 
 Estimate variance components for one time slice by predictivity. Supply
 validation animals in rows and traits in columns, or vectors for one trait.
@@ -73,13 +101,16 @@ chromosome segments) can be scalars or vectors in trait order.
 
 The (i,j) entry of directional_correlation uses phenotype i and EBV j
 (Misztal & Gowane 2025, eq. 10). Set direction to :mean, :upper or :lower
-to combine the two estimates. Residual covariance is phenotypic minus
-genetic covariance. Optionally leave one independent random intercept in
+to combine the two estimates. With equal unit weights, residual covariance
+is phenotypic minus genetic covariance. Leave an optional random intercept in
 the phenotypes and pass its validation level labels as groups for one-way
-ANOVA. See docs/variance_components.md for assumptions and diagnostics.
+ANOVA. For one trait or a pair of deregressed proofs, pass a matching array
+of positive effective record contributions as erc instead. This weights
+validation moments and returns residual covariance at unit ERC, with
+residual_multiplier and effective_n diagnostics. See docs/variance_components.md.
 """
 function variance_components(adjusted::AbstractVecOrMat{<:Real},ebv::AbstractVecOrMat{<:Real};
-                             N,Me,direction=:mean,groups=nothing)
+                             N,Me,direction=:mean,groups=nothing,erc=nothing)
     n,t = size(adjusted,1),size(adjusted,2)
     size(ebv,1)==n && size(ebv,2)==t || throw(DimensionMismatch("phenotypes and EBVs"))
     n>=3 && t>0 || throw(ArgumentError("need at least three validation animals and one trait"))
@@ -89,16 +120,23 @@ function variance_components(adjusted::AbstractVecOrMat{<:Real},ebv::AbstractVec
     Me = trait_parameter(Me,t,"Me")
     Y = Matrix{Float64}(reshape(adjusted,n,t))
     U = Matrix{Float64}(reshape(ebv,n,t))
-    predictivity_components!(Y,U,N,Me,direction,groups)
+    predictivity_components!(Y,U,N,Me,direction,groups,erc)
 end
 
 # The model workflow already owns the stacked matrices. Only copy caller data.
-function predictivity_components!(Y,U,N,Me,direction,groups)
+function predictivity_components!(Y,U,N,Me,direction,groups,erc=nothing)
     n = size(Y,1)
     all(isfinite,Y) && all(isfinite,U) || throw(ArgumentError("nonfinite validation data"))
-    center_traits!(Y)
-    center_traits!(U)
-    P,B,df = isnothing(groups) ? (Y'Y/(n-1),nothing,n-1) : within_groups!(Y,U,groups)
+    if isnothing(erc)
+        center_traits!(Y)
+        center_traits!(U)
+        P,B,df = isnothing(groups) ? (Y'Y/(n-1),nothing,n-1) : within_groups!(Y,U,groups)
+    else
+        isnothing(groups) || throw(ArgumentError("cannot combine ERCs with group ANOVA"))
+        weights = erc_moments!(Y,U,erc)
+        df = weights.df
+        P,B = Y'Y/df,nothing
+    end
     sy = sqrt.(diag(P))
     su = [norm(col)/sqrt(df) for col in eachcol(U)]
     all(>(0),sy) && all(>(0),su) || throw(ArgumentError("constant phenotype or EBV"))
@@ -117,13 +155,15 @@ function predictivity_components!(Y,U,N,Me,direction,groups)
     sg = h .* sy
     genetic_covariance = genetic_correlation .* (sg*sg')
     residual_covariance = P-genetic_covariance
+    isnothing(erc) || (residual_covariance ./= weights.residual_multiplier)
     residual_correlation = component_correlation(residual_covariance)
     admissible = isposdef(Symmetric(genetic_covariance)) && isposdef(Symmetric(residual_covariance)) &&
                  (isnothing(B) || isposdef(Symmetric(B)))
     admissible || @warn "Estimated covariance is not positive definite. Inspect the raw estimates before fitting."
-    (;n,N,Me,predictivity,heritability,accuracy,directional_correlation,
+    result = (;n,N,Me,predictivity,heritability,accuracy,directional_correlation,
       genetic_correlation,genetic_covariance,residual_correlation,residual_covariance,
       phenotypic_covariance=P,group_covariance=B,admissible)
+    isnothing(erc) ? result : (;result...,weights.residual_multiplier,weights.effective_n)
 end
 
 # Slice internal incidence rows without remapping IDs or rebuilding the

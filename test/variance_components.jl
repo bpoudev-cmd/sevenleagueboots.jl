@@ -125,3 +125,58 @@ end
     correlated = Model(a.y,a.X,a.effects...;residual_precision=I+ones(length(rows),length(rows)))
     @test_throws ArgumentError variance_components(correlated;args...)
 end
+
+@testset "Validation moments with effective record contributions" begin
+    rng = Xoshiro(502)
+    n = 400
+    W = rand(rng, [0.25, 1., 2., 4.], n, 2)
+    U = randn(rng, n, 2)
+    Y = U + randn(rng,n,2) ./ sqrt.(W) .+ [35. -4.]
+    original = copy(W)
+    args = (;N=[1100,900], Me=90)
+    vc = variance_components(Y,U; args..., erc=W)
+    @test W == original
+
+    # Explicit weighted centering and the error contribution of each animal.
+    q = sqrt.(W[:,1] .* W[:,2])
+    A = Diagonal(q) - q*q'/sum(q)
+    A ./= tr(A)
+    P = Y'*A*Y
+    B = zeros(2,2)
+    for k in 1:n
+        D = Diagonal(1 ./ sqrt.(W[k,:]))
+        B .+= A[k,k] .* (D*ones(2,2)*D)
+    end
+    C = (Y'*A*U) ./ sqrt.(diag(P)*diag(U'*A*U)')
+    @test vc.effective_n ≈ sum(q)^2 / sum(abs2,q)
+    @test vc.predictivity ≈ C
+    @test vc.phenotypic_covariance ≈ P
+    @test vc.residual_multiplier ≈ B
+    R = (P - vc.genetic_covariance) ./ B
+    @test vc.residual_covariance ≈ R
+    @test vc.residual_correlation[1,2] ≈ R[1,2]/sqrt(R[1,1]*R[2,2])
+
+    unit = variance_components(Y,U; args..., erc=ones(n,2))
+    plain = variance_components(Y,U; args...)
+    @test unit.genetic_covariance ≈ plain.genetic_covariance
+    @test unit.residual_covariance ≈ plain.residual_covariance
+    @test unit.effective_n ≈ n
+    @test unit.residual_multiplier ≈ ones(2,2)
+
+    # Changing ERC units changes the unit-weight residual scale only.
+    scale = [4.,9.]
+    rescaled = variance_components(Y,U; args..., erc=W .* scale')
+    @test rescaled.genetic_correlation ≈ vc.genetic_correlation
+    @test rescaled.residual_correlation ≈ vc.residual_correlation
+    @test rescaled.residual_covariance ≈ R .* sqrt.(scale*scale')
+    single = variance_components(Y[:,1],U[:,1]; N=1100, Me=90, erc=W[:,1])
+    @test single.effective_n ≈ sum(W[:,1])^2/sum(abs2,W[:,1])
+
+    @test_throws DimensionMismatch variance_components(Y,U; args..., erc=W[:,1])
+    @test_throws ArgumentError variance_components(Y,U; args..., erc=W, groups=1:n)
+    @test_throws ArgumentError variance_components([Y Y],[U U]; N=100, Me=5, erc=[W W])
+    for invalid in (0,-1,Inf,NaN)
+        W[1,1] = invalid
+        @test_throws ArgumentError variance_components(Y,U; args..., erc=W)
+    end
+end
